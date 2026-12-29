@@ -67,7 +67,7 @@ def test_parse_emails(value, expected):
 
 
 @pytest.mark.parametrize("value, error", [
-    (None, "invalid_emails"), ("", "emails_required"), ([], "emails_required"),
+    (None, "emails_required"), ("", "emails_required"), ([], "emails_required"),
     ("nope", "invalid_emails"), ("a@b", "invalid_emails"), ([1], "invalid_emails"), ({"a": 1}, "invalid_emails"),
 ])
 def test_parse_emails_refuses(value, error):

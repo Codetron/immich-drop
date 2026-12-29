@@ -39,7 +39,7 @@ except Exception:
     qrcode = None
 
 from app.config import Settings, load_settings
-from app import db, immich_client
+from app import cf_access, db, immich_client
 from app.immich_client import to_immich_iso
 from app.utils import file_size, sha1_hex
 from app.job_manager import cleanup_expired
@@ -61,6 +61,9 @@ async def lifespan(app: FastAPI):
                 cleanup_expired()
             with suppress(Exception):
                 cleanup_stale_chunks()
+            # Drops expired and used-up invites from the group and retries a failed push
+            with suppress(Exception):
+                await sync_access()
 
     cleanup_task = asyncio.create_task(_job_cleanup_loop())
     yield
@@ -412,7 +415,39 @@ async def api_config() -> dict:
         "version": VERSION,
         "social_media_uploads": SETTINGS.social_media_uploads,
         "test_connection_enabled": SETTINGS.test_connection_enabled,
+        "access_invites_enabled": SETTINGS.access_invites_enabled,
     }
+
+async def access_denied(request: Request, invite_token: str) -> Optional[JSONResponse]:
+    """With Access invites on, the verified guest email must be on this invite; None means allowed.
+
+    Runs before any password check, claim or use count. Immich share keys have no email list.
+    """
+    if not SETTINGS.access_invites_enabled:
+        return None
+    email = await cf_access.verified_email(request, SETTINGS)
+    if not email:
+        return JSONResponse({"error": "access_required"}, status_code=401)
+    conn = db.connect()
+    row = conn.execute("SELECT emails FROM invites WHERE token = ?", (invite_token,)).fetchone()
+    conn.close()
+    if row and email not in (row[0] or "").split(","):
+        return JSONResponse({"error": "access_email_mismatch"}, status_code=403)
+    request.state.access_email = email
+    return None
+
+async def sync_access() -> Optional[bool]:
+    """Push the invite emails to the Access group; None when the feature is off."""
+    if not SETTINGS.access_invites_enabled:
+        return None
+    return await cf_access.sync_group(app.state.httpx_client, SETTINGS)
+
+async def synced_response(payload: dict) -> JSONResponse:
+    """Respond after an invite change, adding accessSynced (false: the retry will fix Cloudflare)."""
+    synced = await sync_access()
+    if synced is not None:
+        payload["accessSynced"] = synced
+    return JSONResponse(payload)
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket) -> None:
@@ -733,8 +768,8 @@ def log_upload_event(request: Request, invite_token: Optional[str], fingerprint:
         conn = db.connect()
         cur = conn.cursor()
         cur.execute(
-            "INSERT INTO upload_events (token, ip, user_agent, fingerprint, filename, size, checksum, immich_asset_id) VALUES (?,?,?,?,?,?,?,?)",
-            (invite_token or '', ip, ua, fingerprint or '', filename, size, checksum, asset_id or None)
+            "INSERT INTO upload_events (token, ip, user_agent, fingerprint, filename, size, checksum, immich_asset_id, access_email) VALUES (?,?,?,?,?,?,?,?,?)",
+            (invite_token or '', ip, ua, fingerprint or '', filename, size, checksum, asset_id or None, getattr(request.state, "access_email", None))
         )
         conn.commit()
         conn.close()
@@ -909,6 +944,9 @@ async def authorize_upload(request: Request, invite_token: Optional[str], sessio
 
 async def precheck_upload_token(request: Request, invite_token: str, session_id: Optional[str]) -> Optional[JSONResponse]:
     """Read-only check of a local invite or Immich share key; None means allowed."""
+    denied = await access_denied(request, invite_token)
+    if denied:
+        return denied
     try:
         conn = db.connect()
         cur = conn.cursor()
@@ -972,6 +1010,9 @@ async def authorize_extension_api(
         if not SETTINGS.api_upload_require_auth or request.session.get("accessToken"):
             return None
         return JSONResponse({"error": "unauthorized"}, status_code=401)
+    denied = await access_denied(request, invite_token)
+    if denied:
+        return denied
     # "extension-api" marks claims made without a browser session; never accept it from a client
     if session_id and session_id.startswith("extension-api"):
         session_id = None
@@ -1410,6 +1451,12 @@ async def api_invites_create(request: Request) -> JSONResponse:
     invite_password = (body or {}).get("password")
     expires_days = (body or {}).get("expiresDays")
     allow_url_uploads = 1 if (body or {}).get("allowUrlUploads") is True else 0
+    emails = ""
+    if SETTINGS.access_invites_enabled:
+        try:
+            emails = cf_access.parse_emails((body or {}).get("emails"))
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
     # Normalize max_uses
     try:
         max_uses = int(max_uses)
@@ -1457,11 +1504,19 @@ async def api_invites_create(request: Request) -> JSONResponse:
                 "INSERT INTO invites (token, album_id, album_name, max_uses, expires_at, owner_user_id, owner_email, owner_name, name, allow_url_uploads) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (token, resolved_album_id, album_name, max_uses, expires_at, owner_user_id, owner_email, owner_name, default_link_name, allow_url_uploads)
             )
+        cur.execute("UPDATE invites SET emails = ? WHERE token = ?", (emails, token))
         conn.commit()
         conn.close()
     except Exception as e:
         logger.exception("Failed to create invite: %s", e)
         return JSONResponse({"error": "db_error"}, status_code=500)
+    if await sync_access() is False:
+        # All or nothing: an invite whose guests Cloudflare would turn away is useless
+        conn = db.connect()
+        conn.execute("DELETE FROM invites WHERE token = ?", (token,))
+        conn.commit()
+        conn.close()
+        return JSONResponse({"error": "access_sync_failed"}, status_code=502)
     # Build absolute URL using PUBLIC_BASE_URL if set, else request base
     try:
         base_url = SETTINGS.public_base_url.strip().rstrip('/') if SETTINGS.public_base_url else str(request.base_url).rstrip('/')
@@ -1510,7 +1565,7 @@ async def api_invites_list(request: Request) -> JSONResponse:
             like = f"%{q}%"
             cur.execute(
                 """
-                SELECT token, name, album_id, album_name, max_uses, used_count, expires_at, COALESCE(claimed,0), COALESCE(disabled,0), created_at, COALESCE(allow_url_uploads,0)
+                SELECT token, name, album_id, album_name, max_uses, used_count, expires_at, COALESCE(claimed,0), COALESCE(disabled,0), created_at, COALESCE(allow_url_uploads,0), COALESCE(emails,'')
                 FROM invites
                 WHERE owner_user_id = ? AND (
                     COALESCE(name,'') LIKE ? OR COALESCE(album_name,'') LIKE ? OR token LIKE ?
@@ -1520,7 +1575,7 @@ async def api_invites_list(request: Request) -> JSONResponse:
             )
         else:
             cur.execute(
-                f"SELECT token, name, album_id, album_name, max_uses, used_count, expires_at, COALESCE(claimed,0), COALESCE(disabled,0), created_at, COALESCE(allow_url_uploads,0) FROM invites WHERE owner_user_id = ? ORDER BY {sort_sql}",
+                f"SELECT token, name, album_id, album_name, max_uses, used_count, expires_at, COALESCE(claimed,0), COALESCE(disabled,0), created_at, COALESCE(allow_url_uploads,0), COALESCE(emails,'') FROM invites WHERE owner_user_id = ? ORDER BY {sort_sql}",
                 (owner_user_id,)
             )
         rows = cur.fetchall()
@@ -1530,7 +1585,7 @@ async def api_invites_list(request: Request) -> JSONResponse:
         return JSONResponse({"error": "db_error"}, status_code=500)
     items = []
     now = datetime.utcnow()
-    for (token, name, album_id, album_name, max_uses, used_count, expires_at, claimed, disabled, created_at, allow_url) in rows:
+    for (token, name, album_id, album_name, max_uses, used_count, expires_at, claimed, disabled, created_at, allow_url, emails) in rows:
         try:
             max_uses_int = int(max_uses) if max_uses is not None else -1
         except Exception:
@@ -1574,6 +1629,7 @@ async def api_invites_list(request: Request) -> JSONResponse:
             "inactiveReason": inactive_reason,
             "createdAt": created_at,
             "allowUrlUploads": bool(allow_url),
+            "emails": emails.split(",") if emails else [],
         })
     return JSONResponse({"items": items})
 
@@ -1641,6 +1697,12 @@ async def api_invite_update(token: str, request: Request) -> JSONResponse:
     if "allowUrlUploads" in (body or {}):
         fields.append("allow_url_uploads = ?")
         params.append(1 if (body or {}).get("allowUrlUploads") is True else 0)
+    if SETTINGS.access_invites_enabled and "emails" in (body or {}):
+        try:
+            params.append(cf_access.parse_emails(body["emails"]))
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        fields.append("emails = ?")
     # Reset usage
     reset_usage = bool((body or {}).get("resetUsage"))
     try:
@@ -1663,7 +1725,7 @@ async def api_invite_update(token: str, request: Request) -> JSONResponse:
         return JSONResponse({"error": "db_error"}, status_code=500)
     if updated == 0:
         return JSONResponse({"ok": False, "updated": 0}, status_code=404)
-    return JSONResponse({"ok": True, "updated": updated})
+    return await synced_response({"ok": True, "updated": updated})
 
 @app.post("/api/invites/bulk")
 async def api_invites_bulk(request: Request) -> JSONResponse:
@@ -1695,7 +1757,7 @@ async def api_invites_bulk(request: Request) -> JSONResponse:
     except Exception as e:
         logger.exception("Bulk update failed: %s", e)
         return JSONResponse({"error": "db_error"}, status_code=500)
-    return JSONResponse({"ok": True, "updated": changed})
+    return await synced_response({"ok": True, "updated": changed})
 
 @app.post("/api/invites/delete")
 async def api_invites_delete(request: Request) -> JSONResponse:
@@ -1733,7 +1795,7 @@ async def api_invites_delete(request: Request) -> JSONResponse:
     except Exception as e:
         logger.exception("Bulk delete failed: %s", e)
         return JSONResponse({"error": "db_error"}, status_code=500)
-    return JSONResponse({"ok": True, "deleted": changed})
+    return await synced_response({"ok": True, "deleted": changed})
 
 @app.get("/api/invite/{token}/uploads")
 async def api_invite_uploads(token: str, request: Request) -> JSONResponse:
@@ -1750,14 +1812,14 @@ async def api_invite_uploads(token: str, request: Request) -> JSONResponse:
         if not row:
             conn.close()
             return JSONResponse({"error": "forbidden"}, status_code=403)
-        cur.execute("SELECT uploaded_at, ip, user_agent, fingerprint, filename, size, checksum, immich_asset_id FROM upload_events WHERE token = ? ORDER BY uploaded_at DESC LIMIT 500", (token,))
+        cur.execute("SELECT uploaded_at, ip, user_agent, fingerprint, filename, size, checksum, immich_asset_id, access_email FROM upload_events WHERE token = ? ORDER BY uploaded_at DESC LIMIT 500", (token,))
         rows = cur.fetchall()
         conn.close()
     except Exception as e:
         logger.exception("Fetch uploads failed: %s", e)
         return JSONResponse({"error": "db_error"}, status_code=500)
     items = []
-    for uploaded_at, ip, ua, fp, filename, size, checksum, asset_id in rows:
+    for uploaded_at, ip, ua, fp, filename, size, checksum, asset_id, access_email in rows:
         items.append({
             "uploadedAt": uploaded_at,
             "ip": ip,
@@ -1767,6 +1829,7 @@ async def api_invite_uploads(token: str, request: Request) -> JSONResponse:
             "size": size,
             "checksum": checksum,
             "assetId": asset_id,
+            "accessEmail": access_email,
         })
     return JSONResponse({"items": items})
 
@@ -1776,6 +1839,9 @@ async def invite_page(token: str, request: Request) -> HTMLResponse:
 
 @app.get("/api/invite/{token}")
 async def api_invite_info(token: str, request: Request) -> JSONResponse:
+    denied = await access_denied(request, token)
+    if denied:
+        return denied
     try:
         conn = db.connect()
         cur = conn.cursor()
@@ -1872,6 +1938,9 @@ async def api_invite_info(token: str, request: Request) -> JSONResponse:
 @app.post("/api/invite/{token}/auth")
 async def api_invite_auth(token: str, request: Request) -> JSONResponse:
     """Validate a password for an invite token, and mark this session authorized if valid."""
+    denied = await access_denied(request, token)
+    if denied:
+        return denied
     try:
         body = await request.json()
     except Exception:

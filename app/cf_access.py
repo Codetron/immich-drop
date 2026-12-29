@@ -61,7 +61,7 @@ async def verified_email(request, s: Settings) -> Optional[str]:
 
 def parse_emails(value) -> str:
     """Normalise a list or comma/space separated string to a sorted, lowercase comma list."""
-    items = re.split(r"[\s,;]+", value) if isinstance(value, str) else value
+    items = re.split(r"[\s,;]+", value) if isinstance(value, str) else [] if value is None else value
     if not isinstance(items, list) or not all(isinstance(e, str) for e in items):
         raise ValueError("invalid_emails")
     emails = {e.strip().lower() for e in items if e.strip()}
