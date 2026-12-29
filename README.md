@@ -33,6 +33,7 @@ Release history is in [CHANGELOG.md](CHANGELOG.md).
 - [Admin login and invites](#admin-login-and-invites)
 - [Immich Shared Links](#immich-shared-links)
 - [Invites restricted to email addresses](#invites-restricted-to-email-addresses)
+  - [Sending the invite by email](#sending-the-invite-by-email)
 - [How it works](#how-it-works)
 - [Chunked uploads](#chunked-uploads)
 - [URL downloads](#url-downloads)
@@ -185,6 +186,7 @@ Invites are created, listed, and edited by the logged-in owner only.
 | `/api/invites/bulk` | POST | Bulk enable/disable |
 | `/api/invites/delete` | POST | Bulk delete |
 | `/api/invite/{token}/uploads` | GET | Per-invite upload log |
+| `/api/invite/{token}/email` | POST | Email the link to the addresses not sent yet, or to the ones in the body (login, needs [email sending](#sending-the-invite-by-email)) |
 | `/api/invite/{token}/auth` | POST | Password gate; unlock is stored in the visitor's session |
 | `/api/qr?text=` | GET | QR code image |
 
@@ -255,6 +257,69 @@ The feature is on only when all six are set. A partial set stops the app at star
 - Every guest route that takes an invite token checks the `Cf-Access-Jwt-Assertion` header (RS256, issuer, audience and expiry) and that the verified email is on that invite: `GET /api/invite/{token}`, `POST /api/invite/{token}/auth`, `/api/upload`, `/api/upload/chunk*` and `/api/upload/{url,urls,batch,file,base64}`. No valid identity gives 401 `access_required`, another email gives 403 `access_email_mismatch`. This applies to an admin too: to open an invite link, the admin's own email must be on that invite. Invites without emails (created before the feature was turned on) are refused. Immich Shared Link keys have no email list and only need a valid identity.
 - Admin sessions without a token and the public upload page work as before.
 - The verified email is stored with each upload and shown in the upload log.
+
+### Sending the invite by email
+
+Optional, off by default. With it on, the admin menu can email the invite link to the addresses of an invite, each in the language you pick for that address (Italian, English and French are built in, others can be added). It needs the Cloudflare Access setup above and an SMTP server (a mail provider, or your own relay).
+
+| Variable | What it is |
+|----------|------------|
+| `SMTP_HOST` | Mail server host. Setting only one of `SMTP_HOST` and `SMTP_FROM` stops the app at startup. |
+| `SMTP_PORT` | Default `587`. |
+| `SMTP_SECURITY` | `starttls` (default), `tls` (implicit TLS, usually port 465) or `none`. Certificates are always verified. |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | Optional. The app logs in only when a username is set. Never logged or returned. |
+| `SMTP_FROM` | Sender: `noreply@example.com` or `Photo Drop <noreply@example.com>`. |
+
+```yaml
+    environment:
+      SMTP_HOST: "smtp.example.com"
+      SMTP_PORT: "587"
+      SMTP_USERNAME: "noreply@example.com"
+      SMTP_PASSWORD: "${SMTP_PASSWORD}"
+      SMTP_FROM: "Photo Drop <noreply@example.com>"
+```
+
+- Each address has a language, chosen next to the address from the ones the server has (see the template files below). Every guest gets a separate message with a link, how to sign in and, only if the invite expires, the expiry in the server's time zone (`TZ`). The invite can carry an optional name ("Your name" in the form and in the Edit window): the email then says who invited the guest, shows the album of the invite, and the name replaces the display name of `SMTP_FROM` (the address never changes). The name is only ever typed by the admin, never taken from the login. Guests never see each other's addresses. The invite password is never in the email: give it to the guests yourself.
+- When you create an invite, "Send the link by email" is checked by default. A failed address never removes the invite: the toast lists the addresses that failed. The Edit window of each invite shows who got the link (Sent or Not sent) and has a Send button per address (Send again when it was sent), and a language per address.
+- `POST /api/invites` accepts `"sendEmail": true` and `emails` as strings or `{"email": "a@example.com", "lang": "it"}` items. `POST /api/invite/{token}/email` sends to the addresses not sent yet, or to the `emails` of the body (each one must be on the invite, otherwise 400 `invalid_emails`), and returns `emailFailed` and `guests`. An invite that is disabled, expired or used up is refused (400 `invite_inactive`). With the feature off the calls return 400 `invite_email_disabled`.
+- The texts are files, one per language, in `app/email_templates/` (`it.tmpl`, `en.tmpl`, `fr.tmpl`). The language code is the file name without the extension (letters, digits and hyphens: `pl`, `pt-br`), and every `*.tmpl` file there is a language in the selects of the admin menu. They are read at startup: add or change a file and restart. A file that cannot be used (no `Subject`, no `{link}`, not UTF-8, an unknown header, two files for one code) or an empty folder stops the app with a message that names the file. The default language is `en`, or the first code in alphabetical order when there is no `en`.
+
+  A file is headers, a blank line, then the plain text body:
+
+  ```
+  Subject: {name} zaprasza Cię do dodania zdjęć do "{album}"
+  Subject: Zaproszenie do dodania zdjęć
+  Intro: {name} zaprasza Cię do dodania zdjęć.
+  Intro: Zapraszamy do dodania zdjęć.
+  Date: %d.%m.%Y o %H:%M (%Z)
+
+  Cześć,
+
+  {intro}
+
+  Album: {album}
+
+  Wgraj zdjęcia i filmy tutaj:
+  {link}
+
+  Link działa do {expires}.
+  ```
+
+  - `{link}` is required, and its paragraph may not use any other placeholder. `{expires}` (the expiry), `{name}` (the inviter) and `{album}` (the album of the invite) are optional. All of them are filled in one pass, so a name or album that contains `{link}` stays plain text.
+  - A paragraph with a placeholder that has no value is left out: no `{expires}` paragraph without an expiry, no `{name}` paragraph without a name, no `{album}` paragraph without an album.
+  - `Subject` can be repeated: the first one whose placeholders all have a value is used. At least one `Subject` without placeholder is required, as the one that always works. A `Subject` can use `{name}` and `{album}` only. `Intro` lines follow the same rules and fill `{intro}` in the body, so the text reads well with and without a name.
+  - `Date` is an optional [strftime](https://docs.python.org/3/library/time.html#time.strftime) format for `{expires}` (default `%Y-%m-%d %H:%M (%Z)`), written in the server's time zone with English month names. `%-d` (day without a leading zero) works in the image.
+
+  To add a language, mount one file, read-only, next to the others:
+
+  ```yaml
+      volumes:
+        - ./pl.tmpl:/immich_drop/app/email_templates/pl.tmpl:ro
+  ```
+
+  Mounting a whole folder on `/immich_drop/app/email_templates` replaces the built-in languages with the files of that folder.
+- Mail from a new sender often lands in spam. Publish SPF and DKIM for the domain of `SMTP_FROM` (your mail provider explains how) and send a test to yourself first.
+- The log has counts and exception names only, never addresses, links or credentials.
 
 ---
 

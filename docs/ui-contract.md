@@ -129,7 +129,8 @@ Semantic status palettes (green, red, amber, blue) keep existing light and dark 
 - Manage links table:
   - Shows a clear empty state row when there are no links or no search matches.
   - Bulk action buttons (`Disable`, `Enable`, `Delete`) remain disabled until at least one row is checked and show the selected count.
-  - Row Save button uses a check icon (not a bookmark icon) and highlights with `--accent` styling when unsaved edits exist.
+  - The table is read-only. Row Edit (pencil icon) opens one modal with the name, the expiry date, URL uploads and, when email-restricted invites are on, the guest address editor. Save sends one PATCH with only the changed fields (the expiry is left out when the date was not touched); a failed save keeps the modal open.
+  - Address editor: an email input with a `+` button (or Enter) adds an address, pasting several adds them all, each address has a remove button, and an address typed but not added is added on Save or the invalid one is reported. When email sending is on, each saved address shows Sent or Not sent and a Send button that acts on its own.
   - Row Uploads button uses an outline info icon (valid stroke geometry, not a solid filled circle).
   - Clipboard Copy uses `navigator.clipboard.writeText` with a `textarea` + `document.execCommand('copy')` fallback so copy works on non-HTTPS LAN hosts.
   - QR images sit inside a solid white rounded frame (`padding: 8px; background: #ffffff; border-radius: var(--radius)`) so cameras scan reliably in dark mode.
