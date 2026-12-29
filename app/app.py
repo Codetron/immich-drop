@@ -446,6 +446,10 @@ async def sync_access() -> Optional[bool]:
         return None
     return await cf_access.sync_policy(app.state.httpx_client, SETTINGS)
 
+def sync_failed(rejected: list[str]) -> JSONResponse:
+    """502 for a change Cloudflare did not take; `rejected` are the addresses that were not kept or not sent."""
+    return JSONResponse({"error": cf_access.failure_key(), "rejected": rejected}, status_code=502)
+
 async def synced_response(payload: dict) -> JSONResponse:
     """Respond after an invite change, adding accessSynced (false: the retry will fix Cloudflare)."""
     synced = await sync_access()
@@ -937,11 +941,12 @@ def _chunk_dir(session_id: str, item_id: str) -> str:
 async def authorize_upload(request: Request, invite_token: Optional[str], session_id: Optional[str]) -> Optional[JSONResponse]:
     """Gate for /api/upload and the chunk routes; None means allowed.
 
-    Without a token only the public upload page or a logged-in session may upload.
+    Without a token only the public upload page or a logged-in session may upload; with the CF_* variables
+    set the page is not public, so only the session.
     """
     if invite_token:
         return await precheck_upload_token(request, invite_token, session_id)
-    if SETTINGS.public_upload_page_enabled or request.session.get("accessToken"):
+    if (SETTINGS.public_upload_page_enabled and not SETTINGS.access_invites_enabled) or request.session.get("accessToken"):
         return None
     return JSONResponse({"error": "unauthorized"}, status_code=401)
 
@@ -1000,8 +1005,8 @@ async def authorize_extension_api(
 ) -> Optional[JSONResponse]:
     """Gate for /api/upload/{url,urls,batch,file,base64}.
 
-    Without a token the routes are open unless API_UPLOAD_REQUIRE_AUTH, which
-    then needs an admin session. A token is always validated and consumed here
+    Without a token the routes are open unless API_UPLOAD_REQUIRE_AUTH or the
+    CF_* variables are set, which then need an admin session. A token is always validated and consumed here
     (`uses` = items in the call) and pins the target album via
     request.state.invite_album_id/_name, since these routes have no later
     claim step and upload with the server API key. `url` marks the URL-download
@@ -1011,7 +1016,8 @@ async def authorize_extension_api(
     if url and not SETTINGS.social_media_uploads:
         return JSONResponse({"error": "url_uploads_disabled"}, status_code=403)
     if not invite_token:
-        if not SETTINGS.api_upload_require_auth or request.session.get("accessToken"):
+        # With Access configured the instance is not public: no invite and no login means no upload
+        if not (SETTINGS.api_upload_require_auth or SETTINGS.access_invites_enabled) or request.session.get("accessToken"):
             return None
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     denied = await access_denied(request, invite_token)
@@ -1532,7 +1538,7 @@ async def api_invites_create(request: Request) -> JSONResponse:
         conn.execute("DELETE FROM invites WHERE token = ?", (token,))
         conn.commit()
         conn.close()
-        return JSONResponse({"error": "access_sync_failed"}, status_code=502)
+        return sync_failed(emails.split(",") if emails else [])
     result = {}
     if send_email:
         # After the sync: a guest must never get a link Cloudflare would still turn away. A failure keeps the invite
@@ -1692,29 +1698,28 @@ async def api_invite_update(token: str, request: Request) -> JSONResponse:
             params.append(invites.parse_sender_name(body["senderName"]) or None)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-    new_emails = None
+    new_emails, added = None, []
     if SETTINGS.access_invites_enabled and "emails" in (body or {}):
         try:
             new_emails, new_langs = invites.parse_guests(body["emails"])
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        params.append(new_emails)
-        fields.append("emails = ?")
     # Reset usage
     reset_usage = bool((body or {}).get("resetUsage"))
     try:
-        if fields:
+        if fields or new_emails is not None:
             conn = db.connect()
             cur = conn.cursor()
-            cur.execute(
-                f"UPDATE invites SET {', '.join(fields)} WHERE token = ? AND owner_user_id = ?",
-                (*params, token, owner_user_id)
-            )
+            if fields:
+                cur.execute(
+                    f"UPDATE invites SET {', '.join(fields)} WHERE token = ? AND owner_user_id = ?",
+                    (*params, token, owner_user_id)
+                )
             if reset_usage:
                 cur.execute("UPDATE invites SET used_count = 0, claimed = 0, claimed_at = NULL, claimed_by_session = NULL WHERE token = ? AND owner_user_id = ?", (token, owner_user_id))
-            updated = conn.total_changes
             if new_emails is not None:
-                invites.merge_guests(cur, token, owner_user_id, new_emails, new_langs)
+                added = invites.merge_guests(cur, token, owner_user_id, new_emails, new_langs)
+            updated = conn.total_changes
             conn.commit()
             conn.close()
         else:
@@ -1724,6 +1729,10 @@ async def api_invite_update(token: str, request: Request) -> JSONResponse:
         return JSONResponse({"error": "db_error"}, status_code=500)
     if updated == 0:
         return JSONResponse({"ok": False, "updated": 0}, status_code=404)
+    if added and await sync_access() is False:
+        # Kept, the refused address would make every later push fail, for the other admins' invites too
+        invites.remove_guests(token, owner_user_id, added)
+        return sync_failed(added)
     return await synced_response({"ok": True, "updated": updated})
 
 @app.post("/api/invites/bulk")
@@ -1827,6 +1836,9 @@ async def api_invite_email(token: str, request: Request) -> JSONResponse:
     else:
         targets = [g["email"] for g in invite["guests"] if not g["sent"]]
     link = invite_url(request, token)
+    if targets and await sync_access() is False:
+        # The link must work when it arrives: the guests are on the policy before they are told
+        return sync_failed(targets)
     failed = await invite_mail.email_invite(SETTINGS, token, link, targets, invite["expires_at"]) if targets else []
     return JSONResponse({"ok": True, "emailFailed": failed, "guests": invites.guests_of(token)})
 

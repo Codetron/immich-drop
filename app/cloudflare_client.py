@@ -11,14 +11,20 @@ _READ_ONLY = {"id", "created_at", "updated_at", "account_id", "app_count", "reus
 
 
 class CloudflareError(Exception):
-    """The API answered with an error (message holds no secret)."""
+    """The API answered with an error (message holds no secret); `refused` when retrying the same request will not help."""
+
+    def __init__(self, message: str, refused: bool = False):
+        super().__init__(message)
+        self.refused = refused
 
 
 def _result(resp: httpx.Response) -> dict:
     """The `result` of a successful API response; the HTTP status and `success` must both be good."""
     ok = resp.status_code == 200 and resp.json().get("success") is True
     if not ok:
-        raise CloudflareError(f"HTTP {resp.status_code}")
+        # Another 4xx is an answer to this request; a 5xx or 429 is Cloudflare being unable to answer it
+        refused = 400 <= resp.status_code < 500 and resp.status_code != 429
+        raise CloudflareError(f"HTTP {resp.status_code}", refused)
     return resp.json()["result"]
 
 

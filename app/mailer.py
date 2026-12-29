@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import smtplib
 import ssl
 from dataclasses import dataclass
@@ -12,13 +11,11 @@ from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid, parseaddr
 
 from app.config import Settings
+from app.utils import EMAIL_RE
 
 logger = logging.getLogger("immich_drop.mailer")
 
 TIMEOUT = 15
-# Stricter than parse_emails on purpose: the rows are not trusted here, and an angle bracket or a quote would
-# become part of the envelope address or turn the header into a display name
-_RECIPIENT_RE = re.compile(r"^[^@\s<>,;\"]+@[^@\s<>,;\"]+\.[^@\s<>,;\"]+$")
 
 
 @dataclass
@@ -78,7 +75,7 @@ def _send_all(s: Settings, mails: list[Mail]) -> list[str]:
     try:
         for mail in mails:
             try:
-                if not _RECIPIENT_RE.match(mail.to):
+                if not EMAIL_RE.match(mail.to):
                     raise ValueError("invalid recipient")
                 # The envelope recipient is explicit: it never comes from the headers
                 server.send_message(build_message(s, mail), from_addr=s.smtp_sender, to_addrs=[mail.to])

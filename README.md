@@ -150,7 +150,7 @@ Only photos and videos are forwarded to Immich. The file content is checked by i
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `SOCIAL_MEDIA_UPLOADS_ENABLED` | `true` | When `false`, hides the URL-download UI and `POST /api/upload/url` and `/upload/urls` return 403 `url_uploads_disabled`. |
-| `API_UPLOAD_REQUIRE_AUTH` | `false` | When `true`, `POST /api/upload/url`, `/upload/urls`, `/upload/batch`, `/upload/file` and `/upload/base64` require an admin session cookie or a valid `invite_token` (JSON field, or form field for multipart). The token may be a local invite token or an Immich Shared Link key. Each file or URL in a call counts as one use of the invite. A one-time invite is consumed by the first call. Uploads go to the invite's album, or to no album if the invite has none; the caller's `album_name` is ignored. A password-protected invite only works from a browser session that has already entered the password. Default is open so existing iOS Shortcut setups keep working. |
+| `API_UPLOAD_REQUIRE_AUTH` | `false` | When `true`, `POST /api/upload/url`, `/upload/urls`, `/upload/batch`, `/upload/file` and `/upload/base64` require an admin session cookie or a valid `invite_token` (JSON field, or form field for multipart). The token may be a local invite token or an Immich Shared Link key. Each file or URL in a call counts as one use of the invite. A one-time invite is consumed by the first call. Uploads go to the invite's album, or to no album if the invite has none; the caller's `album_name` is ignored. A password-protected invite only works from a browser session that has already entered the password. Default is open so existing iOS Shortcut setups keep working. With the `CF_*` variables set it is always on. |
 | `GALLERY_DL_SLEEP_REQUEST` | `10-25` | Seconds between HTTP requests during extraction. |
 | `GALLERY_DL_SLEEP` | `5-15` | Seconds before each file download. |
 | `GALLERY_DL_TIMEOUT` | `300` | gallery-dl subprocess timeout in seconds. |
@@ -264,7 +264,7 @@ Optional, off by default. With it on, the admin menu can email the invite link t
 
 | Variable | What it is |
 |----------|------------|
-| `SMTP_HOST` | Mail server host. Setting only one of `SMTP_HOST` and `SMTP_FROM` stops the app at startup. |
+| `SMTP_HOST` | Mail server host. Setting only one of `SMTP_HOST` and `SMTP_FROM`, or `SMTP_HOST` without `PUBLIC_BASE_URL`, stops the app at startup. |
 | `SMTP_PORT` | Default `587`. |
 | `SMTP_SECURITY` | `starttls` (default), `tls` (implicit TLS, usually port 465) or `none`. Certificates are always verified. |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | Optional. The app logs in only when a username is set. Never logged or returned. |
@@ -441,11 +441,11 @@ Share a link from any app on your iPhone and upload it to Immich. The shortcut s
 
 - The menu and invite management are behind login. Logout clears the session.
 - Invite links are public by URL; share them only with intended recipients.
-- `/` is disabled unless `PUBLIC_UPLOAD_PAGE_ENABLED=true`. Without a token, `POST /api/upload` and the chunk endpoints accept files only with that setting or a login session.
+- `/` is disabled unless `PUBLIC_UPLOAD_PAGE_ENABLED=true`. Without a token, `POST /api/upload` and the chunk endpoints accept files only with that setting or a login session. With the `CF_*` variables set the page is not public, so only a login session or an invite token can upload.
 - The server `IMMICH_API_KEY` never reaches the browser. A key used for API-key login is kept in that user's own signed session cookie, the same way the Immich access token is.
 - Set `SESSION_SECRET`. Run behind HTTPS with a reverse proxy.
 - The app has no CORS allowlist setting of its own. Restrict origins at the proxy and set `TRUSTED_PROXY` so client IPs are recorded correctly.
-- Upload and URL-download API routes are open by default. Set `API_UPLOAD_REQUIRE_AUTH=true` to require a login session or invite token.
+- Upload and URL-download API routes are open by default, unless the `CF_*` variables are set (then they always need a login session or an invite token). Set `API_UPLOAD_REQUIRE_AUTH=true` to require one without the `CF_*` variables too.
 - Hardening: SSRF validation on submitted URLs, path traversal guards for chunk ids and cookie files, no stack traces sent to clients, invite validation before any bytes hit disk.
 - `TEST_CONNECTION_SHOW_HOSTNAME=false` hides the Immich hostname from users; `TEST_CONNECTION_ENABLED=false` removes the test connection button entirely.
 

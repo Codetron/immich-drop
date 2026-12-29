@@ -91,7 +91,7 @@ def sent():
 
 @pytest.fixture
 def env(monkeypatch):
-    for v in CF_VARS + SMTP_VARS:
+    for v in CF_VARS + SMTP_VARS + ["PUBLIC_BASE_URL"]:
         monkeypatch.delenv(v, raising=False)
     return monkeypatch.setenv
 
@@ -99,6 +99,7 @@ def env(monkeypatch):
 def with_cf(env):
     for v in CF_VARS:
         env(v, "x")
+    env("PUBLIC_BASE_URL", "https://drop.example.com")
 
 
 def test_email_off_by_default(env):
@@ -112,6 +113,15 @@ def test_email_on_with_defaults(env):
     env("SMTP_FROM", FROM)
     s = load_settings()
     assert (s.invite_email_enabled, s.smtp_port, s.smtp_security) == (True, 587, "starttls")
+
+
+def test_email_needs_the_public_base_url(env, monkeypatch):
+    with_cf(env)
+    monkeypatch.delenv("PUBLIC_BASE_URL")
+    env("SMTP_HOST", "smtp.example.com")
+    env("SMTP_FROM", FROM)
+    with pytest.raises(ValueError, match="PUBLIC_BASE_URL"):
+        load_settings()
 
 
 @pytest.mark.parametrize("given, missing", [("SMTP_HOST", "SMTP_FROM"), ("SMTP_FROM", "SMTP_HOST")])
@@ -894,3 +904,76 @@ def test_logs_hold_no_address_link_or_credential(admin, cf, smtp, settings, capl
     assert "Invite email" in mine and "OSError" in mine
     for secret in ("example.com", token, "hunter2", "robot", "s3cret-pass"):
         assert secret not in mine
+
+
+# --- review findings ---
+
+@pytest.mark.parametrize("value", ["<b@example.com>", '"b"@example.com', "Name <b@example.com>"])
+def test_one_strict_address_rule(value):
+    with pytest.raises(ValueError, match="invalid_emails"):
+        invites.parse_guests([value])
+    with pytest.raises(ValueError, match="invalid_emails"):
+        invites.parse_guests(value)
+
+
+def test_the_sender_address_follows_the_same_rule(env):
+    with_cf(env)
+    env("SMTP_HOST", "smtp.example.com")
+    env("SMTP_FROM", "<a@example.com>>")
+    with pytest.raises(ValueError, match="SMTP_FROM"):
+        load_settings()
+
+
+def test_send_refused_when_cloudflare_cannot_be_updated(admin, add_invite, cf):
+    invite_row(add_invite)
+    cf.fail = "refused"
+    r = admin.post("/api/invite/tok/email")
+    assert (r.status_code, r.json()) == (502, {"error": "access_sync_refused", "rejected": ["a@example.com", "b@example.com"]})
+    assert sent() == [] and sent_list(listed(admin)) == []
+    cf.fail = None
+    r = admin.post("/api/invite/tok/email")
+    assert (r.status_code, sent_to()) == (200, ["a@example.com", "b@example.com"])
+
+
+def test_a_failure_to_save_the_sent_state_is_not_a_failed_send(admin, add_invite, monkeypatch, caplog):
+    invite_row(add_invite)
+    def broken(*args, **kwargs):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(invites, "update_guests", broken)
+    r = admin.post("/api/invite/tok/email")
+    assert (r.status_code, r.json()["emailFailed"], sent_to()) == (200, [], ["a@example.com", "b@example.com"])
+    assert "RuntimeError" in caplog.text and "disk full" not in caplog.text
+
+
+def test_an_invite_deleted_during_the_send_is_no_error(admin, add_invite, monkeypatch):
+    invite_row(add_invite)
+    real = mailer.send
+    async def send_then_delete(s, mails):
+        failed = await real(s, mails)
+        conn = db.connect()
+        conn.execute("DELETE FROM invites")
+        conn.commit()
+        conn.close()
+        return failed
+    monkeypatch.setattr(mailer, "send", send_then_delete)
+    r = admin.post("/api/invite/tok/email")
+    assert (r.status_code, r.json()["emailFailed"], r.json()["guests"]) == (200, [], [])
+
+
+def test_an_expiry_the_clock_cannot_show_is_left_out(monkeypatch):
+    import time
+    monkeypatch.setenv("TZ", "UTC-2")
+    time.tzset()
+    try:
+        subject, body, _ = templates.render("en", LINK, "9999-12-31T23:59:59")
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert "9999" not in body and LINK in body
+
+
+@pytest.mark.parametrize("where", ["Subject: Hi {nme}\n\n{link}\n", "Subject: Hi\nIntro: {x}\n\n{link}\n", "Subject: Hi\n\n{link}\n\nBye {lnk}\n"])
+def test_an_unknown_placeholder_is_refused_naming_file_and_word(folder, where):
+    write(folder, "en.tmpl", where)
+    with pytest.raises(ValueError, match=r"en\.tmpl.*unknown placeholder \{(nme|x|lnk)\}"):
+        templates.load_templates(folder)

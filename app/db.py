@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from datetime import datetime, timezone
 
 logger = logging.getLogger("immich_drop.db")
 
@@ -22,6 +23,18 @@ def configure(path: str) -> None:
 def connect() -> sqlite3.Connection:
     """Return a new connection to the state DB (short-lived, caller closes)."""
     return sqlite3.connect(_DB_PATH, timeout=10)
+
+
+def _normalize_expiries(cur) -> None:
+    """Rewrite expiries stored with a timezone by an older version as naive UTC, which is what every comparison expects."""
+    for token, value in cur.execute("SELECT token, expires_at FROM invites WHERE expires_at IS NOT NULL").fetchall():
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            continue
+        if parsed.tzinfo:
+            naive = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+            cur.execute("UPDATE invites SET expires_at = ? WHERE token = ?", (naive.isoformat(), token))
 
 
 def init_db() -> None:
@@ -76,6 +89,7 @@ def init_db() -> None:
                 cur.execute(ddl)
             except sqlite3.OperationalError:
                 pass
+        _normalize_expiries(cur)
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS platform_cookies (

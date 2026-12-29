@@ -13,6 +13,7 @@ TEMPLATE_DIR = Path(__file__).parent / "email_templates"
 _CODE_RE = re.compile(r"^[a-z0-9-]+$")
 _HEADERS = {"subject", "intro", "date"}
 _PLACEHOLDER = re.compile(r"\{(link|expires|name|album|intro)\}")
+_ANY_BRACES = re.compile(r"\{(\w+)\}")
 # The code of a language is its file name; these are set by load_templates at import
 TEMPLATES: dict = {}
 LANGS: tuple = ()
@@ -36,6 +37,10 @@ def _parse_template(path: Path) -> dict:
             raise bad(f"unknown header line {line[:30]!r}")
         headers[name].append(value.strip())
     subjects, intros, dates = headers["subject"], headers["intro"], headers["date"]
+    # A misspelled placeholder would go out as it is, in the middle of the email
+    for word in _ANY_BRACES.findall("\n".join(subjects + intros) + "\n" + body):
+        if not _PLACEHOLDER.fullmatch("{" + word + "}"):
+            raise bad(f"unknown placeholder {{{word}}}")
     if len(dates) > 1:
         raise bad("repeated header date")
     if not subjects or not all(subjects):
@@ -90,7 +95,7 @@ def render(lang: str, link: str, expires_at: Optional[str], name: str = "", albu
     t = TEMPLATES[lang]
     try:
         expires = expires_text(expires_at, lang) if expires_at else None
-    except ValueError:
+    except (ValueError, OverflowError):
         expires = None
     values = {"link": link, "expires": expires, "name": name or None, "album": clean_text(album) or None}
 

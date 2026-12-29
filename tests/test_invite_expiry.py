@@ -1,6 +1,8 @@
+from datetime import datetime
+
 import pytest
 
-from app import db
+from app import db, invites
 from conftest import login
 from test_upload_auth import whole
 
@@ -47,3 +49,21 @@ def test_an_expired_invite_with_a_timezone_is_refused(invite, make_client):
     invite.patch("/api/invite/tok", json={"expiresAt": "2020-01-01T22:59:59.999Z"})
     r = whole(make_client(), "tok")
     assert (r.status_code, r.json()) == (403, {"error": "invite_expired"})
+
+
+@pytest.mark.parametrize("stored, fixed", [
+    ("2030-01-01T22:59:59+02:00", "2030-01-01T20:59:59"),
+    ("2030-01-01T22:59:59Z", "2030-01-01T22:59:59"),
+    ("2030-01-01T22:59:59", "2030-01-01T22:59:59"),
+    ("garbage", "garbage"),
+])
+def test_init_db_rewrites_old_expiries_as_naive_utc(add_invite, stored, fixed):
+    add_invite("tok", expires_at=stored)
+    db.init_db()
+    assert expires() == fixed
+
+
+def test_an_unreadable_expiry_is_expired_everywhere(add_invite):
+    add_invite("tok", expires_at="garbage", emails="a@example.com")
+    assert invites.invite_status(-1, 0, "garbage", 0, 0, datetime.utcnow())[2:] == (False, "expired")
+    assert invites.usable_emails() == set()

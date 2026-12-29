@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from datetime import datetime
 from typing import Optional
 
@@ -14,14 +15,11 @@ MAX_NAME = 60
 
 def usable_emails() -> set[str]:
     """Emails of invites that are not disabled, expired or exhausted (a claimed one-time invite stays usable)."""
-    conn = db.connect()
-    try:
+    with closing(db.connect()) as conn:
         rows = conn.execute(
             "SELECT emails, expires_at, max_uses, COALESCE(used_count,0) FROM invites "
             "WHERE COALESCE(disabled,0) = 0 AND COALESCE(emails,'') != ''"
         ).fetchall()
-    finally:
-        conn.close()
     now = datetime.utcnow()
     emails: set[str] = set()
     for value, expires_at, max_uses, used in rows:
@@ -54,7 +52,8 @@ def invite_status(max_uses, used_count, expires_at, claimed, disabled, now: date
         try:
             expired = now > datetime.fromisoformat(expires_at)
         except Exception:
-            expired = False
+            # As in usable_emails: a date that cannot be read must not keep an invite alive
+            expired = True
     inactive_reason = None
     active = True
     if (max_uses_int == 1 and claimed) or (remaining is not None and remaining <= 0):
@@ -128,31 +127,43 @@ def save_guests(cur, token: str, emails: str, langs: dict, sender_name: str) -> 
     cur.execute("UPDATE invites SET emails = ?, email_info = ?, sender_name = ? WHERE token = ?", (emails, _dump(new), sender_name or None, token))
 
 
-def merge_guests(cur, token: str, owner_user_id: str, emails: str, langs: dict) -> None:
-    """After `emails` changed: known addresses keep their language and state unless a new language is given; new ones are default, not sent."""
-    row = cur.execute("SELECT COALESCE(emails,''), email_info FROM invites WHERE token = ?", (token,)).fetchone()
+def merge_guests(cur, token: str, owner_user_id: str, emails: str, langs: dict) -> list[str]:
+    """Set the addresses of an invite: known ones keep their language and state unless a new language is given; new ones are default, not sent.
+
+    Returns the addresses that were not on the invite before.
+    """
+    row = cur.execute("SELECT COALESCE(emails,''), email_info FROM invites WHERE token = ? AND owner_user_id = ?", (token, owner_user_id)).fetchone()
     if not row:
-        return
+        return []
     old = {g["email"]: g for g in guests(*row)}
     merged = []
     for e in emails.split(","):
         g = old.get(e, {"lang": templates.DEFAULT_LANG, "sent": False})
         merged.append({"email": e, "lang": langs.get(e, g["lang"]), "sent": g["sent"]})
-    cur.execute("UPDATE invites SET email_info = ? WHERE token = ? AND owner_user_id = ?", (_dump(merged), token, owner_user_id))
+    cur.execute("UPDATE invites SET emails = ?, email_info = ? WHERE token = ?", (emails, _dump(merged), token))
+    return [e for e in emails.split(",") if e not in old]
+
+
+def remove_guests(token: str, owner_user_id: str, addresses: list[str]) -> None:
+    """Take these addresses off an invite (undoing an add that Cloudflare did not accept)."""
+    with closing(db.connect()) as conn:
+        row = conn.execute("SELECT COALESCE(emails,''), email_info FROM invites WHERE token = ? AND owner_user_id = ?", (token, owner_user_id)).fetchone()
+        if row:
+            kept = [g for g in guests(*row) if g["email"] not in addresses]
+            conn.execute("UPDATE invites SET emails = ?, email_info = ? WHERE token = ?", (",".join(g["email"] for g in kept), _dump(kept), token))
+            conn.commit()
 
 
 def guests_of(token: str) -> list[dict]:
     """[{email, lang, sent}] of an invite."""
-    conn = db.connect()
-    row = conn.execute("SELECT COALESCE(emails,''), email_info FROM invites WHERE token = ?", (token,)).fetchone()
-    conn.close()
+    with closing(db.connect()) as conn:
+        row = conn.execute("SELECT COALESCE(emails,''), email_info FROM invites WHERE token = ?", (token,)).fetchone()
     return guests(*row) if row else []
 
 
 def update_guests(token: str, langs: Optional[dict] = None, sent: Optional[list] = None) -> None:
     """Save languages and mark addresses as sent in one write transaction; addresses not on the invite are ignored."""
-    conn = db.connect()
-    try:
+    with closing(db.connect()) as conn:
         # Two sends at once queue here instead of overwriting each other's update
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT COALESCE(emails,''), email_info FROM invites WHERE token = ?", (token,)).fetchone()
@@ -163,26 +174,22 @@ def update_guests(token: str, langs: Optional[dict] = None, sent: Optional[list]
                 g["sent"] = g["sent"] or g["email"] in (sent or [])
             conn.execute("UPDATE invites SET email_info = ? WHERE token = ?", (_dump(current), token))
         conn.commit()
-    finally:
-        conn.close()
 
 
 def mail_context(token: str) -> tuple[str, str]:
     """(album name, inviter's name) of an invite, "" for none."""
-    conn = db.connect()
-    row = conn.execute("SELECT COALESCE(album_name,''), COALESCE(sender_name,'') FROM invites WHERE token = ?", (token,)).fetchone()
-    conn.close()
-    return row
+    with closing(db.connect()) as conn:
+        row = conn.execute("SELECT COALESCE(album_name,''), COALESCE(sender_name,'') FROM invites WHERE token = ?", (token,)).fetchone()
+    return row or ("", "")
 
 
 def mailable(token: str, owner_user_id: str) -> Optional[dict]:
     """What the send route needs of an invite of this owner: {expires_at, active, guests}; None when it is not theirs."""
-    conn = db.connect()
-    row = conn.execute(
-        "SELECT max_uses, used_count, expires_at, COALESCE(claimed,0), COALESCE(disabled,0), COALESCE(emails,''), email_info "
-        "FROM invites WHERE token = ? AND owner_user_id = ?", (token, owner_user_id)
-    ).fetchone()
-    conn.close()
+    with closing(db.connect()) as conn:
+        row = conn.execute(
+            "SELECT max_uses, used_count, expires_at, COALESCE(claimed,0), COALESCE(disabled,0), COALESCE(emails,''), email_info "
+            "FROM invites WHERE token = ? AND owner_user_id = ?", (token, owner_user_id)
+        ).fetchone()
     if not row:
         return None
     max_uses, used_count, expires_at, claimed, disabled, emails, email_info = row

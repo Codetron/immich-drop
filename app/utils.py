@@ -9,7 +9,8 @@ import unicodedata
 from typing import BinaryIO
 
 _BLOCK = 1024 * 1024  # 1 MiB
-_EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
+# The one rule for an address: no brackets or quotes, which would turn it into a display name in a header
+EMAIL_RE = re.compile(r"^[^@\s,;<>\"]+@[^@\s,;<>\"]+\.[^@\s,;<>\"]+$")
 
 # ISO/QuickTime box types at offset 4: MP4/MOV/M4V/3GP, HEIC/HEIF/AVIF, CR3, and QuickTime without ftyp
 _BOX_TYPES = (b'ftyp', b'moov', b'mdat', b'wide', b'free', b'skip')
@@ -118,7 +119,7 @@ def parse_emails(value) -> str:
     emails = {e.strip().lower() for e in items if e.strip()}
     if not emails:
         raise ValueError("emails_required")
-    if not all(_EMAIL_RE.match(e) for e in emails):
+    if not all(EMAIL_RE.match(e) for e in emails):
         raise ValueError("invalid_emails")
     return ",".join(sorted(emails))
 

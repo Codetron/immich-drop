@@ -168,8 +168,9 @@ class FakeCloudflare:
         self.calls.append(request)
         if self.fail == "timeout":
             raise httpx.ReadTimeout("timeout")
-        if self.fail == "http":
-            return httpx.Response(500, json={"success": False})
+        if self.fail in ("http", "refused", "rate"):
+            status = {"http": 500, "refused": 403, "rate": 429}[self.fail]
+            return httpx.Response(status, json={"success": False, "errors": [{"message": "private detail"}]})
         if self.fail == "success":
             return httpx.Response(200, json={"success": False, "errors": [{"code": 1}]})
         if request.method == "PUT":
@@ -195,6 +196,7 @@ def cf(make_client, immich, settings, monkeypatch):
     )
     monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", lambda self: JWKS)
     monkeypatch.setattr(cf_access, "_last", None)
+    monkeypatch.setattr(cf_access, "_failure", "access_sync_failed")
     monkeypatch.setattr(cf_access, "_lock", asyncio.Lock())
     cf_access._jwks.cache_clear()
     fake = FakeCloudflare()

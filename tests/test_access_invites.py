@@ -148,15 +148,28 @@ def test_claimed_one_time_invite_is_still_guarded(cf, client, add_invite):
     assert whole(client, "once").status_code == 200
 
 
+@pytest.mark.parametrize("route", [whole, init, url, urls, batch, file, base64_upload])
+@pytest.mark.parametrize("public_page", [False, True])
+def test_access_on_refuses_anonymous_uploads(cf, client, settings, route, public_page):
+    settings.public_upload_page_enabled = public_page
+    assert route(client, None).status_code == 401
+
+
+@pytest.mark.parametrize("route", [whole, url, urls, batch, file, base64_upload])
+def test_access_off_leaves_anonymous_uploads_as_they_were(client, settings, route):
+    settings.public_upload_page_enabled = True
+    assert route(client, None).status_code != 401
+
+
 def test_admin_session_without_a_token_keeps_working(cf, client):
     login(client)
     assert whole(client, None).status_code == 200
 
 
-def test_public_page_without_a_token_behaves_as_before(cf, client, settings):
+def test_public_page_does_not_open_uploads_with_access_on(cf, client, settings):
     assert whole(client, None).status_code == 401
     settings.public_upload_page_enabled = True
-    assert whole(client, None).status_code == 200
+    assert whole(client, None).status_code == 401
 
 
 def test_upload_event_records_the_verified_email(cf, make_client, add_invite):
@@ -237,12 +250,22 @@ def test_create_is_all_or_nothing(admin, cf, fail, caplog):
     cf.fail = fail
     with caplog.at_level(logging.DEBUG):
         r = create(admin, emails=EMAIL)
-    assert (r.status_code, r.json()) == (502, {"error": "access_sync_failed"})
+    assert (r.status_code, r.json()) == (502, {"error": "access_sync_failed", "rejected": ["guest@example.com"]})
     assert stored() == []
     assert "secret-token" not in r.text + caplog.text
     cf.fail = None
     assert create(admin, emails=EMAIL).status_code == 200
     assert EMAIL in cf.emails
+
+
+@pytest.mark.parametrize("fail, key", [
+    ("timeout", "access_sync_failed"), ("http", "access_sync_failed"), ("rate", "access_sync_failed"), ("refused", "access_sync_refused"),
+])
+def test_the_two_reasons_have_two_keys_and_no_cloudflare_text(admin, cf, fail, key):
+    cf.fail = fail
+    r = create(admin, emails=EMAIL)
+    assert (r.status_code, r.json()["error"]) == (502, key)
+    assert "private detail" not in r.text
 
 
 def test_failed_create_leaves_no_email_behind(admin, cf):
@@ -277,6 +300,29 @@ def test_patch_keeps_the_change_when_cloudflare_fails(admin, cf):
     cf.fail = None
     asyncio.run(app_module.sync_access())
     assert cf.emails == ["admin@example.com"]
+
+
+def test_patch_that_adds_an_address_cloudflare_refuses_does_not_keep_it(admin, cf):
+    token = create(admin, emails=[{"email": "a@example.com", "lang": "it"}, "b@example.com"]).json()["token"]
+    admin.post(f"/api/invite/{token}/email", json={"emails": ["a@example.com"]})
+    cf.fail = "refused"
+    r = admin.patch(f"/api/invite/{token}", json={"name": "Kept", "emails": [{"email": "a@example.com"}, "new@example.com"]})
+    assert (r.status_code, r.json()) == (502, {"error": "access_sync_refused", "rejected": ["new@example.com"]})
+    # The address that was added is gone, the removed one stays removed, the known one keeps language and state, the rest is saved
+    assert stored() == ["a@example.com"] and stored("name") == ["Kept"]
+    guest = admin.get("/api/invites").json()["items"][0]["guests"]
+    assert guest == [{"email": "a@example.com", "lang": "it", "sent": False}]
+    cf.fail = None
+    asyncio.run(app_module.sync_access())
+    assert cf.emails == ["a@example.com", "admin@example.com"]
+
+
+def test_patch_without_new_addresses_stays_200_when_cloudflare_fails(admin, cf):
+    token = create(admin, emails="a@example.com,b@example.com").json()["token"]
+    cf.fail = "http"
+    r = admin.patch(f"/api/invite/{token}", json={"emails": "a@example.com"})
+    assert (r.status_code, r.json()["accessSynced"]) == (200, False)
+    assert stored() == ["a@example.com"]
 
 
 @pytest.mark.parametrize("call", [

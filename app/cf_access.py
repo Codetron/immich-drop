@@ -22,6 +22,8 @@ logger = logging.getLogger("immich_drop.cf_access")
 _lock = asyncio.Lock()
 # Last list pushed by this process; None forces the next push
 _last: Optional[tuple] = None
+# Why the last sync failed, as the API error key: Cloudflare did not answer, or it refused the change
+_failure = "access_sync_failed"
 
 
 @lru_cache
@@ -39,7 +41,9 @@ def _verify(token: str, team: str, aud: str) -> Optional[str]:
             options={"require": ["exp", "iat", "iss", "aud"]},
         )
         return claims["email"].strip().lower() or None
-    except Exception:
+    except Exception as e:
+        # A token that is not valid is worth a trace; its content and the email are not
+        logger.warning("Access token refused (%s)", type(e).__name__)
         return None
 
 
@@ -52,9 +56,14 @@ async def verified_email(request, s: Settings) -> Optional[str]:
     return await asyncio.to_thread(_verify, token, s.cf_access_team_domain, s.cf_access_aud)
 
 
+def failure_key() -> str:
+    """The error key for the last failed sync."""
+    return _failure
+
+
 async def sync_policy(client: httpx.AsyncClient, s: Settings) -> bool:
     """Make the policy's include list admins + usable invites (PUT replaces it all); False when it failed."""
-    global _last
+    global _last, _failure
     # The set is read under the lock so concurrent changes never push a stale list
     async with _lock:
         admins = {e.strip().lower() for e in s.cf_access_admin_emails.split(",") if e.strip()}
@@ -70,6 +79,7 @@ async def sync_policy(client: httpx.AsyncClient, s: Settings) -> bool:
         except Exception as e:
             # A failed PUT may still have applied: forget the last list so the retry pushes again
             _last = None
+            _failure = "access_sync_refused" if isinstance(e, CloudflareError) and e.refused else "access_sync_failed"
             logger.error("Access policy sync failed: %s", e if isinstance(e, CloudflareError) else type(e).__name__)
             return False
         _last = emails

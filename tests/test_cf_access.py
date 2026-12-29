@@ -48,6 +48,21 @@ def test_invalid_token(cf, token):
     assert who(token) is None
 
 
+def test_a_refused_token_logs_a_warning_with_the_type_only(cf, caplog):
+    token = access_token(email="private.person@example.com", exp=1)
+    with caplog.at_level(logging.DEBUG):
+        assert who(token) is None
+    warnings = [r for r in caplog.records if r.name == "immich_drop.cf_access" and r.levelno == logging.WARNING]
+    assert [r.getMessage() for r in warnings] == ["Access token refused (ExpiredSignatureError)"]
+    assert token not in caplog.text and "private.person" not in caplog.text
+
+
+def test_a_missing_token_logs_nothing(cf, caplog):
+    with caplog.at_level(logging.DEBUG):
+        assert who() is None
+    assert [r for r in caplog.records if r.name.startswith("immich_drop")] == []
+
+
 def test_missing_header_and_cookie_only(cf):
     assert who() is None
     assert who(Cookie=f"CF_Authorization={access_token()}") is None

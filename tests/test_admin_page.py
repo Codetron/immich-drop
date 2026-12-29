@@ -1,10 +1,12 @@
 """A guest, or anyone without a login, must not get the admin page or a map of the admin API."""
 
+import asyncio
 import re
 from pathlib import Path
 
 import pytest
 
+from app import app as app_module
 from conftest import login
 
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
@@ -64,3 +66,48 @@ def test_guest_assets_stay_open(client):
 def test_api_docs_are_off(client):
     for path in ("/docs", "/redoc", "/openapi.json"):
         assert client.get(path).status_code == 404
+
+
+def raw_get(path):
+    """(status, body) of a GET through the whole app with the path exactly as written: the test client cleans `..` first."""
+    sent = []
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+        "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "", "headers": [],
+        "client": ("127.0.0.1", 1), "server": ("testserver", 80),
+    }
+    async def run():
+        done, calls = asyncio.Event(), []
+
+        async def receive():
+            calls.append(1)
+            if len(calls) == 1:
+                return {"type": "http.request", "body": b"", "more_body": False}
+            # FileResponse listens for the client to go away: the second call says so, once the response is out
+            await done.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                done.set()
+
+        await asyncio.wait_for(app_module.app(scope, receive, send), 5)
+
+    asyncio.run(run())
+    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
+    return status, b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+
+
+@pytest.mark.parametrize("path", [
+    "/static/../frontend/menu.js", "/static/../frontend/email-editor.js", "/static/fonts/../../frontend/menu.js",
+    "/static/../frontend/menu.html", "/static/../frontend/../frontend/index.html",
+])
+def test_raw_paths_with_dots_do_not_reach_the_admin_files(path):
+    assert raw_get(path)[0] == 404
+
+
+def test_the_raw_path_harness_does_serve_what_is_public():
+    status, body = raw_get("/static/../frontend/header.js")
+    assert (status, b"__header" in body) == (200, True)
