@@ -9,7 +9,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app import app as app_module
-from app import cf_access
+from app import cf_access, invites, utils
 from app.config import load_settings
 from conftest import KEY, access_token
 
@@ -63,7 +63,7 @@ def test_unknown_key_id_is_refused(cf):
     (["x@example.com", " X@example.com "], "x@example.com"),
 ])
 def test_parse_emails(value, expected):
-    assert cf_access.parse_emails(value) == expected
+    assert utils.parse_emails(value) == expected
 
 
 @pytest.mark.parametrize("value, error", [
@@ -72,7 +72,7 @@ def test_parse_emails(value, expected):
 ])
 def test_parse_emails_refuses(value, error):
     with pytest.raises(ValueError, match=error):
-        cf_access.parse_emails(value)
+        utils.parse_emails(value)
 
 
 def day(n):
@@ -94,7 +94,7 @@ def day(n):
 ])
 def test_usable_emails(add_invite, cols, usable):
     add_invite("t", **{"emails": "a@example.com", **cols})
-    assert cf_access.usable_emails() == ({"a@example.com"} if usable else set())
+    assert invites.usable_emails() == ({"a@example.com"} if usable else set())
 
 
 def sync():
@@ -120,13 +120,13 @@ def test_push_sends_the_complete_list(cf, add_invite):
 def test_one_unreadable_invite_does_not_stop_the_others(add_invite):
     add_invite("bad", emails="bad@example.com", expires_at="2099-01-01T00:00:00+02:00")
     add_invite("ok", emails="ok@example.com")
-    assert cf_access.usable_emails() == {"ok@example.com"}
+    assert invites.usable_emails() == {"ok@example.com"}
 
 
 def test_database_failure_is_a_failed_sync(cf, monkeypatch):
     def broken():
         raise RuntimeError("db down")
-    monkeypatch.setattr(cf_access, "usable_emails", broken)
+    monkeypatch.setattr(invites, "usable_emails", broken)
     assert sync() is False
     assert cf.calls == []
 

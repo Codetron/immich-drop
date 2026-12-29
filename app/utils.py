@@ -4,9 +4,12 @@ Shared utility functions for immich-drop
 
 import hashlib
 import os
+import re
+import unicodedata
 from typing import BinaryIO
 
 _BLOCK = 1024 * 1024  # 1 MiB
+_EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
 
 # ISO/QuickTime box types at offset 4: MP4/MOV/M4V/3GP, HEIC/HEIF/AVIF, CR3, and QuickTime without ftyp
 _BOX_TYPES = (b'ftyp', b'moov', b'mdat', b'wide', b'free', b'skip')
@@ -105,3 +108,21 @@ def is_media(head: bytes) -> bool:
         return head[8:12] == b'AVI '
     # MPEG-TS (188-byte packets) and M2TS (4-byte timestamp + packet): two sync bytes 0x47 apart
     return any(head[o:o + step + 1:step] == b'GG' for o, step in ((0, 188), (4, 192)))
+
+
+def parse_emails(value) -> str:
+    """Normalise a list or comma/space separated string to a sorted, lowercase comma list."""
+    items = re.split(r"[\s,;]+", value) if isinstance(value, str) else [] if value is None else value
+    if not isinstance(items, list) or not all(isinstance(e, str) for e in items):
+        raise ValueError("invalid_emails")
+    emails = {e.strip().lower() for e in items if e.strip()}
+    if not emails:
+        raise ValueError("emails_required")
+    if not all(_EMAIL_RE.match(e) for e in emails):
+        raise ValueError("invalid_emails")
+    return ",".join(sorted(emails))
+
+
+def clean_text(value: str) -> str:
+    """One line: whitespace collapsed, control characters dropped."""
+    return "".join(c for c in " ".join(value.split()) if unicodedata.category(c) != "Cc")

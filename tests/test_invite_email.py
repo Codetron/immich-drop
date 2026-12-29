@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from app import db, invite_email
+from app import db, invites, mailer, templates
 from app.config import load_settings
 from conftest import login
 from test_cf_access import CF_VARS
@@ -13,6 +13,21 @@ from test_cf_access import CF_VARS
 SMTP_VARS = ["SMTP_HOST", "SMTP_PORT", "SMTP_SECURITY", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM"]
 FROM = "noreply@example.com"
 GUESTS = "a@example.com,b@example.com"
+
+def build_message(settings, to, lang, link, expires, name="", album=""):
+    """The message of one recipient, from the template to the headers."""
+    subject, body, used = templates.render(lang, link, expires, name, album)
+    return mailer.build_message(settings, mailer.Mail(to, subject, body, used, name))
+
+
+def send_all(settings, recipients, link, expires, name="", album=""):
+    """Render and send to [(address, lang)]; returns the failed addresses."""
+    mails = []
+    for to, lang in recipients:
+        subject, body, used = templates.render(lang, link, expires, name, album)
+        mails.append(mailer.Mail(to, subject, body, used, name))
+    return mailer._send_all(settings, mails)
+
 
 
 class FakeSMTP:
@@ -147,28 +162,34 @@ def test_config_exposes_the_flag(client, cf, smtp):
 
 # --- the SMTP conversation ---
 
+def test_the_mailer_sends_ready_content_without_templates(settings, smtp):
+    assert mailer._send_all(settings, [mailer.Mail("a@example.com", "Hi", "Body {link}", "en")]) == []
+    msg = decoded(smtp.instances[0].sent[0][0])
+    assert (msg["Subject"], msg["To"], msg.get_content().strip()) == ("Hi", "a@example.com", "Body {link}")
+
+
 @pytest.mark.parametrize("security, ssl_class, starttls", [("starttls", False, True), ("tls", True, False), ("none", False, False)])
 def test_security_modes(settings, smtp, security, ssl_class, starttls):
     settings.smtp_security = security
-    assert invite_email._send_all(settings, [("a@example.com", "en")], "https://x/invite/t", None) == []
+    assert send_all(settings, [("a@example.com", "en")], "https://x/invite/t", None) == []
     server = smtp.instances[0]
     assert getattr(type(server), "ssl", False) is ssl_class
     assert ("starttls" in server.calls) is starttls
     if starttls:
         assert server.context.verify_mode.name == "CERT_REQUIRED" and server.context.check_hostname
-    assert server.kwargs["timeout"] == invite_email.TIMEOUT
+    assert server.kwargs["timeout"] == mailer.TIMEOUT
     assert server.kwargs["local_hostname"] == "example.com"
 
 
 @pytest.mark.parametrize("username, logins", [("", []), ("robot", [("login", "robot", "pw")])])
 def test_login_only_with_a_username(settings, smtp, username, logins):
     vars(settings).update(smtp_username=username, smtp_password="pw")
-    invite_email._send_all(settings, [("a@example.com", "en")], "https://x/invite/t", None)
+    send_all(settings, [("a@example.com", "en")], "https://x/invite/t", None)
     assert [c for c in smtp.instances[0].calls if isinstance(c, tuple)] == logins
 
 
 def test_one_message_per_recipient_and_no_cross_disclosure(settings, smtp):
-    assert invite_email._send_all(settings, [("a@example.com", "en"), ("b@example.com", "it")], "https://x/invite/t", None) == []
+    assert send_all(settings, [("a@example.com", "en"), ("b@example.com", "it")], "https://x/invite/t", None) == []
     assert len(smtp.instances) == 1
     for msg, from_addr, to_addrs in sent():
         assert from_addr == FROM and len(to_addrs) == 1
@@ -181,7 +202,7 @@ def test_one_message_per_recipient_and_no_cross_disclosure(settings, smtp):
 
 def test_partial_failure_goes_on(settings, smtp):
     smtp.refuse = {"a@example.com"}
-    assert invite_email._send_all(settings, [("a@example.com", "en"), ("b@example.com", "it")], "https://x/invite/t", None) == ["a@example.com"]
+    assert send_all(settings, [("a@example.com", "en"), ("b@example.com", "it")], "https://x/invite/t", None) == ["a@example.com"]
     assert [to for _, _, (to,) in sent()] == ["b@example.com"]
 
 
@@ -193,7 +214,7 @@ def test_connection_or_login_failure_fails_all(settings, smtp, where):
         settings.smtp_username = "robot"
         smtp.login = lambda self, *a: (_ for _ in ()).throw(smtplib.SMTPAuthenticationError(535, b"bad"))
     recipients = [("a@example.com", "en"), ("b@example.com", "en")]
-    assert invite_email._send_all(settings, recipients, "https://x/invite/t", None) == ["a@example.com", "b@example.com"]
+    assert send_all(settings, recipients, "https://x/invite/t", None) == ["a@example.com", "b@example.com"]
     assert sent() == []
 
 
@@ -202,7 +223,7 @@ def test_connection_or_login_failure_fails_all(settings, smtp, where):
     "<a@example.com>", "a@example.com,b@example.com",
 ])
 def test_recipient_cannot_inject_headers(settings, smtp, address):
-    assert invite_email._send_all(settings, [(address, "en")], "https://x/invite/t", None) == [address]
+    assert send_all(settings, [(address, "en")], "https://x/invite/t", None) == [address]
     assert sent() == []
 
 
@@ -222,7 +243,7 @@ def decoded(msg):
 
 @pytest.mark.parametrize("lang", ["it", "en", "fr"])
 def test_text_per_language_without_expiry(settings, smtp, lang):
-    msg = decoded(invite_email.build_message(settings, "a@example.com", lang, LINK, None))
+    msg = decoded(build_message(settings, "a@example.com", lang, LINK, None))
     subject, sentence = TEXTS[lang]
     body = msg.get_content()
     assert msg["Subject"] == subject and msg["Content-Language"] == lang
@@ -240,7 +261,7 @@ def test_expiry_line_in_local_time(settings, smtp, monkeypatch, lang, line):
     monkeypatch.setenv("TZ", "Europe/Rome")
     time.tzset()
     try:
-        msg = invite_email.build_message(settings, "a@example.com", lang, LINK, "2030-01-31T18:00:00")
+        msg = build_message(settings, "a@example.com", lang, LINK, "2030-01-31T18:00:00")
     finally:
         monkeypatch.undo()
         time.tzset()
@@ -252,31 +273,31 @@ def test_expiry_uses_the_server_zone_name(settings, smtp, monkeypatch):
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
     try:
-        assert invite_email.expires_text("2030-07-01T18:00:00", "en") == "1 July 2030 at 18:00 (UTC)"
+        assert templates.expires_text("2030-07-01T18:00:00", "en") == "1 July 2030 at 18:00 (UTC)"
     finally:
         monkeypatch.undo()
         time.tzset()
 
 
 def test_unknown_language_falls_back_to_english(settings, smtp):
-    msg = invite_email.build_message(settings, "a@example.com", "de", LINK, None)
+    msg = build_message(settings, "a@example.com", "de", LINK, None)
     assert msg["Subject"] == TEXTS["en"][0]
 
 
 def test_link_stays_whole_after_transfer_encoding(settings, smtp):
     link = "https://drop.example.com/invite/" + "0123456789abcdef" * 8
-    body = decoded(invite_email.build_message(settings, "a@example.com", "fr", link, None)).get_content()
+    body = decoded(build_message(settings, "a@example.com", "fr", link, None)).get_content()
     assert body.split("\n").count(link) == 1 and "Tu peux les déposer ici :" in body
 
 
 def test_placeholders_in_the_link_are_left_alone(settings, smtp):
-    body = decoded(invite_email.build_message(settings, "a@example.com", "en", "https://x/{expires}?{link}", None)).get_content()
+    body = decoded(build_message(settings, "a@example.com", "en", "https://x/{expires}?{link}", None)).get_content()
     assert "https://x/{expires}?{link}" in body
 
 
 def test_sender_name_goes_in_from_and_the_address_in_the_envelope(settings, smtp):
     settings.smtp_from = "Photo Drop <noreply@example.com>"
-    assert invite_email._send_all(settings, [("a@example.com", "en")], LINK, None) == []
+    assert send_all(settings, [("a@example.com", "en")], LINK, None) == []
     msg, from_addr, _ = sent()[0]
     assert (msg["From"], from_addr) == ("Photo Drop <noreply@example.com>", "noreply@example.com")
     assert msg["Message-ID"].endswith("@example.com>")
@@ -284,12 +305,12 @@ def test_sender_name_goes_in_from_and_the_address_in_the_envelope(settings, smtp
 
 def test_non_ascii_sender_name_is_encoded(settings, smtp):
     settings.smtp_from = "Café Drop <noreply@example.com>"
-    msg = decoded(invite_email.build_message(settings, "a@example.com", "en", LINK, None))
+    msg = decoded(build_message(settings, "a@example.com", "en", LINK, None))
     assert msg["From"].addresses[0].display_name == "Café Drop"
 
 
 def test_each_guest_gets_their_own_language(settings, smtp):
-    invite_email._send_all(settings, [("a@example.com", "it"), ("b@example.com", "fr")], LINK, None)
+    send_all(settings, [("a@example.com", "it"), ("b@example.com", "fr")], LINK, None)
     assert [m["Subject"] for m, _, _ in sent()] == [TEXTS["it"][0], TEXTS["fr"][0]]
 
 
@@ -298,7 +319,7 @@ def test_each_guest_gets_their_own_language(settings, smtp):
     ("a@example.com, b@example.com", {}),
 ])
 def test_parse_guests(value, langs):
-    emails, got = invite_email.parse_guests(value)
+    emails, got = invites.parse_guests(value)
     assert emails == "a@example.com,b@example.com" and got == langs
 
 
@@ -310,12 +331,12 @@ def test_parse_guests(value, langs):
 ])
 def test_parse_guests_errors(value, error):
     with pytest.raises(ValueError, match=error):
-        invite_email.parse_guests(value)
+        invites.parse_guests(value)
 
 
 @pytest.mark.parametrize("text", [None, "", "{", "[1]", '"x"', '{"a@example.com": 5}', '{"a@example.com": {"lang": "xx", "sent": "yes"}}'])
 def test_broken_info_means_english_and_not_sent(text):
-    assert invite_email.guests("a@example.com", text) == [{"email": "a@example.com", "lang": "en", "sent": False}]
+    assert invites.guests("a@example.com", text) == [{"email": "a@example.com", "lang": "en", "sent": False}]
 
 
 # --- template files ---
@@ -324,7 +345,7 @@ def test_broken_info_means_english_and_not_sent(text):
 def folder(tmp_path, monkeypatch):
     """An empty template folder; the loaded templates are restored after the test."""
     for name in ("TEMPLATES", "LANGS", "DEFAULT_LANG"):
-        monkeypatch.setattr(invite_email, name, getattr(invite_email, name))
+        monkeypatch.setattr(templates, name, getattr(templates, name))
     return tmp_path
 
 
@@ -333,7 +354,7 @@ def write(folder, name, text=None, raw=None):
 
 
 def test_bundled_languages():
-    assert invite_email.LANGS == ("en", "fr", "it") and invite_email.DEFAULT_LANG == "en"
+    assert templates.LANGS == ("en", "fr", "it") and templates.DEFAULT_LANG == "en"
 
 
 def test_a_new_language_file_is_discovered_and_used(folder, settings, smtp):
@@ -341,16 +362,16 @@ def test_a_new_language_file_is_discovered_and_used(folder, settings, smtp):
     write(folder, "PL.TMPL", "Subject: Wyslij zdjecia\nDate: %d.%m.%Y\n\nCześć\n\n{link}\n\nDo {expires}\n")
     write(folder, "pt-br.tmpl")
     write(folder, "notes.txt", "ignored")
-    invite_email.load_templates(folder)
-    assert invite_email.LANGS == ("en", "pl", "pt-br")
-    msg = decoded(invite_email.build_message(settings, "a@example.com", "pl", LINK, "2030-01-31T18:00:00"))
+    templates.load_templates(folder)
+    assert templates.LANGS == ("en", "pl", "pt-br")
+    msg = decoded(build_message(settings, "a@example.com", "pl", LINK, "2030-01-31T18:00:00"))
     assert msg["Subject"] == "Wyslij zdjecia" and msg["Content-Language"] == "pl"
     assert msg.get_content() == f"Cześć\n\n{LINK}\n\nDo 31.01.2030\n"
 
 
 def test_the_config_lists_the_languages_and_the_api_takes_them(folder, admin, add_invite):
     write(folder, "pl.tmpl", "Subject: Wyslij zdjecia\n\nCześć {link}\n")
-    invite_email.load_templates(folder)
+    templates.load_templates(folder)
     config = admin.get("/api/config").json()
     assert (config["invite_email_langs"], config["invite_email_lang"]) == (["pl"], "pl")
     r = create(admin, sendEmail=True, emails=[{"email": "a@example.com", "lang": "pl"}])
@@ -365,32 +386,32 @@ def test_the_config_lists_no_language_when_email_is_off(client, cf):
 def test_default_is_english_else_the_first_code(folder):
     write(folder, "it.tmpl")
     write(folder, "fr.tmpl")
-    invite_email.load_templates(folder)
-    assert invite_email.DEFAULT_LANG == "fr"
-    assert invite_email.guests("a@example.com", '{"a@example.com": {"lang": "de"}}')[0]["lang"] == "fr"
+    templates.load_templates(folder)
+    assert templates.DEFAULT_LANG == "fr"
+    assert invites.guests("a@example.com", '{"a@example.com": {"lang": "de"}}')[0]["lang"] == "fr"
 
 
 def test_a_language_whose_file_is_gone_falls_back_to_the_default(folder, settings, smtp):
     write(folder, "en.tmpl", "Subject: English\n\n{link}\n")
-    invite_email.load_templates(folder)
-    assert invite_email.guests("a@example.com", '{"a@example.com": {"lang": "it"}}')[0]["lang"] == "en"
-    assert invite_email.build_message(settings, "a@example.com", "it", LINK, None)["Subject"] == "English"
+    templates.load_templates(folder)
+    assert invites.guests("a@example.com", '{"a@example.com": {"lang": "it"}}')[0]["lang"] == "en"
+    assert build_message(settings, "a@example.com", "it", LINK, None)["Subject"] == "English"
 
 
 def test_the_expires_paragraph_is_left_out_without_an_expiry(folder, settings, smtp):
     write(folder, "en.tmpl", "Subject: S\n\nHi\n{link}\n\nUntil {expires}.\n\nBye\n")
-    invite_email.load_templates(folder)
-    without = decoded(invite_email.build_message(settings, "a@example.com", "en", LINK, None)).get_content()
-    with_expiry = decoded(invite_email.build_message(settings, "a@example.com", "en", LINK, "2030-01-31T18:00:00")).get_content()
+    templates.load_templates(folder)
+    without = decoded(build_message(settings, "a@example.com", "en", LINK, None)).get_content()
+    with_expiry = decoded(build_message(settings, "a@example.com", "en", LINK, "2030-01-31T18:00:00")).get_content()
     assert without == f"Hi\n{LINK}\n\nBye\n"
     assert "Until 2030-01-31 " in with_expiry and with_expiry.endswith("Bye\n")
 
 
 def test_bom_and_crlf_are_tolerated(folder):
     write(folder, "en.tmpl", raw=b"\xef\xbb\xbfSubject: S\r\n\r\nOpen {link}\r\n\r\nUntil {expires}\r\n")
-    invite_email.load_templates(folder)
-    assert invite_email.TEMPLATES["en"]["subjects"] == ["S"] and invite_email.TEMPLATES["en"]["paragraphs"] == ["Open {link}", "Until {expires}"]
-    assert invite_email.TEMPLATES["en"]["date"] == "%Y-%m-%d %H:%M (%Z)"
+    templates.load_templates(folder)
+    assert templates.TEMPLATES["en"]["subjects"] == ["S"] and templates.TEMPLATES["en"]["paragraphs"] == ["Open {link}", "Until {expires}"]
+    assert templates.TEMPLATES["en"]["date"] == "%Y-%m-%d %H:%M (%Z)"
 
 
 @pytest.mark.parametrize("name, kwargs, problem", [
@@ -414,7 +435,7 @@ def test_bom_and_crlf_are_tolerated(folder):
 def test_a_bad_file_stops_loading_and_names_the_file(folder, name, kwargs, problem):
     write(folder, name, **kwargs)
     with pytest.raises(ValueError) as e:
-        invite_email.load_templates(folder)
+        templates.load_templates(folder)
     assert name in str(e.value) and problem in str(e.value)
 
 
@@ -422,32 +443,32 @@ def test_two_files_for_one_language_stop_loading(folder):
     write(folder, "pl.tmpl")
     write(folder, "PL.tmpl")
     with pytest.raises(ValueError, match="two files"):
-        invite_email.load_templates(folder)
+        templates.load_templates(folder)
 
 
 @pytest.mark.parametrize("make", [lambda f: None, lambda f: write(f, "readme.txt", "x")], ids=["empty", "no tmpl"])
 def test_no_template_stops_loading(folder, make):
     make(folder)
     with pytest.raises(ValueError, match="No email templates"):
-        invite_email.load_templates(folder)
+        templates.load_templates(folder)
 
 
 def test_a_missing_folder_stops_loading(folder):
     with pytest.raises(ValueError, match="No email templates"):
-        invite_email.load_templates(folder / "nope")
+        templates.load_templates(folder / "nope")
 
 
 def test_a_failed_load_keeps_the_previous_templates(folder):
     write(folder, "en.tmpl", "Subject:\n\n{link}\n")
     with pytest.raises(ValueError):
-        invite_email.load_templates(folder)
-    assert invite_email.LANGS == ("en", "fr", "it")
+        templates.load_templates(folder)
+    assert templates.LANGS == ("en", "fr", "it")
 
 
 def test_subject_stays_one_header(folder, settings, smtp):
     write(folder, "en.tmpl", "Subject: Hi Bcc: x@example.com\n\n{link}\n")
-    invite_email.load_templates(folder)
-    msg = invite_email.build_message(settings, "a@example.com", "en", LINK, None)
+    templates.load_templates(folder)
+    msg = build_message(settings, "a@example.com", "en", LINK, None)
     assert msg["Bcc"] is None and msg["Subject"] == "Hi Bcc: x@example.com"
 
 
@@ -457,7 +478,7 @@ NAME, ALBUM = "Anna", "Birthday"
 
 
 def msg_for(settings, lang="en", name="", album="", expires=None):
-    return decoded(invite_email.build_message(settings, "a@example.com", lang, LINK, expires, name, album))
+    return decoded(build_message(settings, "a@example.com", lang, LINK, expires, name, album))
 
 
 SUBJECTS = {
@@ -519,7 +540,7 @@ def test_odd_names_stay_in_the_display_name(settings, smtp, name):
 
 @pytest.mark.parametrize("hostile", ["Anna\r\nBcc: x@example.com", "Anna\u2028Bcc: x@example.com", "Anna\x00\x07\nX: y"])
 def test_name_and_album_cannot_inject_headers(settings, smtp, hostile):
-    cleaned = invite_email.parse_sender_name(hostile)
+    cleaned = invites.parse_sender_name(hostile)
     msg = msg_for(settings, name=cleaned, album=hostile)
     assert msg["Bcc"] is None and msg["X"] is None
     assert "\n" not in cleaned and "\x00" not in cleaned and "\r" not in msg["Subject"]
@@ -540,18 +561,18 @@ def test_album_whitespace_is_collapsed(settings, smtp):
     ("  Anna \t Rossi\n", "Anna Rossi"), ("", ""), (None, ""), ("   ", ""), ("x" * 60, "x" * 60), ("Zoë", "Zoë"),
 ])
 def test_parse_sender_name(value, expected):
-    assert invite_email.parse_sender_name(value) == expected
+    assert invites.parse_sender_name(value) == expected
 
 
 @pytest.mark.parametrize("value", ["x" * 61, 5, ["a"], {"a": 1}])
 def test_parse_sender_name_refuses(value):
     with pytest.raises(ValueError, match="invalid_sender_name"):
-        invite_email.parse_sender_name(value)
+        invites.parse_sender_name(value)
 
 
 def test_a_subject_list_is_tried_in_order(folder, settings, smtp):
     write(folder, "en.tmpl", "Subject: One {name} {album}\nSubject: Two {name}\nSubject: Three\n\n{link}\n")
-    invite_email.load_templates(folder)
+    templates.load_templates(folder)
     assert [msg_for(settings, name=n, album=a)["Subject"] for n, a in [("A", "B"), ("A", ""), ("", "B"), ("", "")]] == [
         "One A B", "Two A", "Three", "Three"]
 
@@ -743,14 +764,13 @@ def test_patch_keeps_sent_when_the_emails_do_not_change(admin, cf, smtp):
 
 def test_concurrent_sends_keep_every_update(add_invite):
     import threading
-    from app import app as app_module
     invite_row(add_invite)
     addresses = ["a@example.com", "b@example.com"]
-    threads = [threading.Thread(target=app_module.update_email_info, args=("tok", None, [a])) for a in addresses * 5]
+    threads = [threading.Thread(target=invites.update_guests, args=("tok", None, [a])) for a in addresses * 5]
     [t.start() for t in threads]
     [t.join() for t in threads]
     conn = db.connect()
-    assert sent_list({"guests": invite_email.guests(*conn.execute("SELECT emails, email_info FROM invites").fetchone())}) == addresses
+    assert sent_list({"guests": invites.guests(*conn.execute("SELECT emails, email_info FROM invites").fetchone())}) == addresses
     conn.close()
 
 
@@ -870,7 +890,7 @@ def test_logs_hold_no_address_link_or_credential(admin, cf, smtp, settings, capl
         token = create(admin, sendEmail=True, password="s3cret-pass").json()["token"]
         smtp.connect_error = OSError("down to smtp.example.com")
         admin.post(f"/api/invite/{token}/email")
-    mine = "".join(r.getMessage() for r in caplog.records if r.name == "immich_drop.invite_email")
+    mine = "".join(r.getMessage() for r in caplog.records if r.name == "immich_drop.mailer")
     assert "Invite email" in mine and "OSError" in mine
     for secret in ("example.com", token, "hunter2", "robot", "s3cret-pass"):
         assert secret not in mine
