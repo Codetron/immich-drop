@@ -143,7 +143,7 @@ All variables are read once at startup. Restart the container after changing any
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `SOCIAL_MEDIA_UPLOADS_ENABLED` | `true` | When `false`, hides the URL-download UI. The API routes stay reachable; see `API_UPLOAD_REQUIRE_AUTH`. |
+| `SOCIAL_MEDIA_UPLOADS_ENABLED` | `true` | When `false`, hides the URL-download UI and `POST /api/upload/url` and `/upload/urls` return 403 `url_uploads_disabled`. |
 | `API_UPLOAD_REQUIRE_AUTH` | `false` | When `true`, `POST /api/upload/url`, `/upload/urls`, `/upload/batch`, `/upload/file` and `/upload/base64` require an admin session cookie or a valid `invite_token` (JSON field, or form field for multipart). The token may be a local invite token or an Immich Shared Link key. Each file or URL in a call counts as one use of the invite. A one-time invite is consumed by the first call. Uploads go to the invite's album, or to no album if the invite has none; the caller's `album_name` is ignored. A password-protected invite only works from a browser session that has already entered the password. Default is open so existing iOS Shortcut setups keep working. |
 | `GALLERY_DL_SLEEP_REQUEST` | `10-25` | Seconds between HTTP requests during extraction. |
 | `GALLERY_DL_SLEEP` | `5-15` | Seconds before each file download. |
@@ -323,7 +323,7 @@ Share a link from any app on your iPhone and upload it to Immich. The shortcut s
 - The server `IMMICH_API_KEY` never reaches the browser. A key used for API-key login is kept in that user's own signed session cookie, the same way the Immich access token is.
 - Set `SESSION_SECRET`. Run behind HTTPS with a reverse proxy.
 - The app has no CORS allowlist setting of its own. Restrict origins at the proxy and set `TRUSTED_PROXY` so client IPs are recorded correctly.
-- Upload and URL-download API routes are open by default. Set `API_UPLOAD_REQUIRE_AUTH=true` to require a login session or invite token. `SOCIAL_MEDIA_UPLOADS_ENABLED=false` only hides the UI.
+- Upload and URL-download API routes are open by default. Set `API_UPLOAD_REQUIRE_AUTH=true` to require a login session or invite token.
 - Hardening: SSRF validation on submitted URLs, path traversal guards for chunk ids and cookie files, no stack traces sent to clients, invite validation before any bytes hit disk.
 - `TEST_CONNECTION_SHOW_HOSTNAME=false` hides the Immich hostname from users; `TEST_CONNECTION_ENABLED=false` removes the test connection button entirely.
 

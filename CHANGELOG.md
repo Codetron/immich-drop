@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Changed
+- BREAKING for API callers: `SOCIAL_MEDIA_UPLOADS_ENABLED=false` now also disables `POST /api/upload/url` and `/upload/urls` (403 `url_uploads_disabled`). Before, it only hid the UI.
+
 ### Security
 - `POST /api/upload` and the chunk endpoints accepted files with no invite token and no login. Without a token they now need `PUBLIC_UPLOAD_PAGE_ENABLED=true` or a login session, otherwise 401 `unauthorized`.
 - `POST /api/upload` and `chunk/complete` now validate the invite before hashing or storing anything. The check also rejects a password-protected invite that this session has not unlocked and a one-time invite claimed by another session.

@@ -966,8 +966,11 @@ async def authorize_extension_api(
     (`uses` = items in the call) and pins the target album via
     request.state.invite_album_id/_name, since these routes have no later
     claim step and upload with the server API key. `url` marks the URL-download
-    routes, which a local invite must opt into.
+    routes, which a local invite must opt into and which SOCIAL_MEDIA_UPLOADS_ENABLED
+    turns off for everyone.
     """
+    if url and not SETTINGS.social_media_uploads:
+        return JSONResponse({"error": "url_uploads_disabled"}, status_code=403)
     if not invite_token:
         if not SETTINGS.api_upload_require_auth or request.session.get("accessToken"):
             return None
