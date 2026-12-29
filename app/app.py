@@ -1615,10 +1615,13 @@ async def api_invite_update(token: str, request: Request) -> JSONResponse:
         expires_at = None
         if (body or {}).get("expiresAt"):
             try:
-                # trust provided ISO string
-                expires_at = str((body or {}).get("expiresAt"))
-            except Exception:
-                expires_at = None
+                # Stored as naive UTC: an aware value would break every later expiry comparison
+                parsed = datetime.fromisoformat(str((body or {}).get("expiresAt")))
+                if parsed.tzinfo:
+                    parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+                expires_at = parsed.replace(microsecond=0).isoformat()
+            except ValueError:
+                return JSONResponse({"error": "invalid_expiry"}, status_code=400)
         else:
             try:
                 days = int((body or {}).get("expiresDays"))

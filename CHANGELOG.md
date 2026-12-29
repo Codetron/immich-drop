@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - Uploads held the whole file in memory (several copies for chunked ones). Chunks are now written to disk as they arrive and joined on disk. Hashing, EXIF reads and the forward to Immich read the file in 1 MiB blocks off the event loop.
+- `PATCH /api/invite/{token}` stored `expiresAt` as given. A value with a timezone (such as `2030-01-01T00:00:00Z`) made the expiry check fail silently, so an expired invite still accepted uploads. It is now stored as naive UTC, and a value that is not an ISO date gets 400 `invalid_expiry`.
 
 ### Security
 - `GET` and `POST /api/albums` worked without a login and acted with the server API key, so anyone could list albums or create new ones. They now need a login session, otherwise 401 `unauthorized`.
