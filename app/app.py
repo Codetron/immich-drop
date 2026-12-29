@@ -75,7 +75,8 @@ async def lifespan(app: FastAPI):
 
 
 # ---- App & static ----
-app = FastAPI(title="Immich Drop Uploader (Python)", lifespan=lifespan)
+# No /docs, /redoc or /openapi.json: they would show every admin route to anyone
+app = FastAPI(title="Immich Drop Uploader (Python)", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 # Wildcard origins must not be combined with credentials; the frontend is
 # same-origin and API clients (iOS Shortcuts) do not use cookies.
 app.add_middleware(
@@ -103,7 +104,28 @@ logger = logging.getLogger("immich_drop")
 app.add_middleware(SessionMiddleware, secret_key=SETTINGS.session_secret, same_site="lax")
 
 FRONTEND_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "frontend")
-app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+# Only the admin page loads these
+ADMIN_ASSETS = {"menu.js"}
+
+
+class FrontendFiles(StaticFiles):
+    """Static files without the pages (each has its own route) and with the admin assets behind the login."""
+
+    async def get_response(self, path: str, scope) -> Response:
+        """Serve the file, or 404 as if it did not exist; `path` is already normalized."""
+        if path.endswith(".html"):
+            raise HTTPException(status_code=404)
+        if path not in ADMIN_ASSETS:
+            return await super().get_response(path, scope)
+        if not scope["session"].get("accessToken"):
+            raise HTTPException(status_code=404)
+        response = await super().get_response(path, scope)
+        # Never kept by a proxy or a CDN, which would hand it to anyone
+        response.headers["Cache-Control"] = "private, no-cache"
+        return response
+
+
+app.mount("/static", FrontendFiles(directory=FRONTEND_DIR), name="static")
 
 # Chunk upload storage
 CHUNK_ROOT = os.getenv("CHUNK_DIR", "/data/chunks")
