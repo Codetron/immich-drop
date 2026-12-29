@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 - `MAX_UPLOAD_SIZE_MB` (default `0`, no limit). Larger files get 413 `file_too_large` on every upload route, at `chunk/init` from the declared size, and on the real total while chunks arrive.
 - `POST /api/upload/chunk` rejects a `chunk_index` outside `0 <= index < total_chunks` with 400 `invalid_chunk`.
+- Optional invites restricted to email addresses, enforced with Cloudflare Access (off unless all `CF_*` variables are set, see README). Invites carry an `emails` list, every guest route that takes an invite token requires a verified Access email on that invite (401 `access_required`, 403 `access_email_mismatch`), and the Access group is kept equal to the emails of the usable invites. The upload log shows the verified email.
 - GitHub Actions for this fork: tests, an arm64 image build and a smoke test on every pull request and push to `master`. A tag like `v1.11.0-codetron.1` publishes the tested image to `ghcr.io/codetron/immich-drop`. Renovate keeps the actions and Dockerfile base images pinned by digest.
 
 ### Changed

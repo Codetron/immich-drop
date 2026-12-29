@@ -32,6 +32,7 @@ Release history is in [CHANGELOG.md](CHANGELOG.md).
 - [Configuration](#configuration)
 - [Admin login and invites](#admin-login-and-invites)
 - [Immich Shared Links](#immich-shared-links)
+- [Invites restricted to email addresses](#invites-restricted-to-email-addresses)
 - [How it works](#how-it-works)
 - [Chunked uploads](#chunked-uploads)
 - [URL downloads](#url-downloads)
@@ -203,6 +204,57 @@ This app stores nothing for these links. Name, password, expiry, and album are r
 For a password-protected link, the unlock token lives in the visitor's own session, so one visitor entering the password does not unlock the link for anyone else. Chunked uploads on a share key are validated before any bytes reach disk.
 
 Pairs with [immich-public-proxy](https://github.com/alangrainger/immich-public-proxy), which covers read-only viewing of shares.
+
+---
+
+## Invites restricted to email addresses
+
+Optional, off by default. Each invite carries a list of email addresses, and only a guest who has proved one of them can use it. The proof comes from [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/): guests reach the app through a hostname protected by Access, which sends them a one-time PIN by email. The app keeps one Access group equal to the emails of the usable invites (not disabled, not expired, not used up; a claimed one-time invite stays usable until it expires), plus the admin emails.
+
+### What you need in Cloudflare
+
+One hostname is enough. The admin emails are always in the group, so the admin passes Access and then logs in with Immich as usual. A second hostname that is not exposed to the Internet is optional and keeps the login page private. What is required: the hostname guests use is behind Access, and the app is reachable from the Internet in no other way.
+
+1. The app published on a hostname, for example with a [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/get-started/).
+2. The [One-time PIN](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/) login method.
+3. A [rule group](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/groups/) used only by this app, starting with the admin email. Do not reuse it in other policies: the token permission cannot be limited to one group, so the app can edit every group in the account.
+4. A [self-hosted application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) for the hostname, with an Allow policy that includes that group.
+5. An [API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) with only the account permission Access: Groups Edit (shown as Access: Groups Write in the [API permissions list](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)).
+
+Each guest who logs in uses a [Zero Trust seat](https://developers.cloudflare.com/cloudflare-one/team-and-resources/users/seat-management/).
+
+### Variables
+
+The feature is on only when all six are set. A partial set stops the app at startup and names the missing variables.
+
+| Variable | What it is and where to find it |
+|----------|---------------------------------|
+| `CF_ACCESS_TEAM_DOMAIN` | `<team-name>.cloudflareaccess.com`. The team name is in Zero Trust, Settings ([setup](https://developers.cloudflare.com/cloudflare-one/setup/)). |
+| `CF_ACCESS_AUD` | Application Audience (AUD) tag: edit the application, Additional settings ([details](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)). |
+| `CF_ACCOUNT_ID` | Cloudflare account ID ([where to find it](https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/)). |
+| `CF_ACCESS_GROUP_ID` | `id` of the group from step 3. The API lists it: `curl -H "Authorization: Bearer $CF_API_TOKEN" https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/access/groups` |
+| `CF_API_TOKEN` | The token from step 5. Never logged or returned. |
+| `CF_ACCESS_ADMIN_EMAILS` | Comma list of emails always kept in the group, so it is never empty. Include the admin email from step 3. |
+
+```yaml
+    environment:
+      CF_ACCESS_TEAM_DOMAIN: "example.cloudflareaccess.com"
+      CF_ACCESS_AUD: "${CF_ACCESS_AUD}"
+      CF_ACCOUNT_ID: "${CF_ACCOUNT_ID}"
+      CF_ACCESS_GROUP_ID: "${CF_ACCESS_GROUP_ID}"
+      CF_API_TOKEN: "${CF_API_TOKEN}"
+      CF_ACCESS_ADMIN_EMAILS: "admin@example.com"
+      # Invite links are built from this, so use the guest hostname
+      PUBLIC_BASE_URL: "https://drop.example.com"
+```
+
+### Behavior
+
+- `POST /api/invites` needs at least one valid `emails` entry (400 `emails_required` or `invalid_emails`). `PATCH /api/invite/{token}` can change the emails but not empty them. If Cloudflare cannot be updated when an invite is created, the invite is removed and the call returns 502 `access_sync_failed`.
+- `PATCH`, bulk enable/disable and delete keep the change and report `"accessSynced": false` when Cloudflare could not be updated. The 60 second cleanup loop retries, and also drops the emails of expired and used-up invites.
+- Every guest route that takes an invite token checks the `Cf-Access-Jwt-Assertion` header (RS256, issuer, audience and expiry) and that the verified email is on that invite: `GET /api/invite/{token}`, `POST /api/invite/{token}/auth`, `/api/upload`, `/api/upload/chunk*` and `/api/upload/{url,urls,batch,file,base64}`. No valid identity gives 401 `access_required`, another email gives 403 `access_email_mismatch`. This applies to an admin too: to open an invite link, the admin's own email must be on that invite. Invites without emails (created before the feature was turned on) are refused. Immich Shared Link keys have no email list and only need a valid identity.
+- Admin sessions without a token and the public upload page work as before.
+- The verified email is stored with each upload and shown in the upload log.
 
 ---
 
