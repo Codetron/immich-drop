@@ -209,17 +209,17 @@ Pairs with [immich-public-proxy](https://github.com/alangrainger/immich-public-p
 
 ## Invites restricted to email addresses
 
-Optional, off by default. Each invite carries a list of email addresses, and only a guest who has proved one of them can use it. The proof comes from [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/): guests reach the app through a hostname protected by Access, which sends them a one-time PIN by email. The app keeps one Access group equal to the emails of the usable invites (not disabled, not expired, not used up; a claimed one-time invite stays usable until it expires), plus the admin emails.
+Optional, off by default. Each invite carries a list of email addresses, and only a guest who has proved one of them can use it. The proof comes from [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/): guests reach the app through a hostname protected by Access, which sends them a one-time PIN by email. The app keeps the include list of one reusable Access policy equal to the emails of the usable invites (not disabled, not expired, not used up; a claimed one-time invite stays usable until it expires), plus the admin emails.
 
 ### What you need in Cloudflare
 
-One hostname is enough. The admin emails are always in the group, so the admin passes Access and then logs in with Immich as usual. A second hostname that is not exposed to the Internet is optional and keeps the login page private. What is required: the hostname guests use is behind Access, and the app is reachable from the Internet in no other way.
+One hostname is enough. The admin emails are always in the policy, so the admin passes Access and then logs in with Immich as usual. A second hostname that is not exposed to the Internet is optional and keeps the login page private. What is required: the hostname guests use is behind Access, and the app is reachable from the Internet in no other way.
 
 1. The app published on a hostname, for example with a [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/get-started/).
 2. The [One-time PIN](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/) login method.
-3. A [rule group](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/groups/) used only by this app, starting with the admin email. Do not reuse it in other policies: the token permission cannot be limited to one group, so the app can edit every group in the account.
-4. A [self-hosted application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) for the hostname, with an Allow policy that includes that group.
-5. An [API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) with only the account permission Access: Groups Edit (shown as Access: Groups Write in the [API permissions list](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)).
+3. A [reusable policy](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/policy-management/) with the Allow action, used only by this app, whose include rule starts with the admin email. The app rewrites its include list and keeps every other setting. If another tool manages the policy (Terraform for example), it must ignore changes to `include`.
+4. A [self-hosted application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) for the hostname, with that policy attached.
+5. An [account API token](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/): Manage account > Settings > Access management > Account API tokens > Create token. Scope it to "Specified Access Policies" with only the policy from step 3, permission "Individual Access Policy: Admin".
 
 Each guest who logs in uses a [Zero Trust seat](https://developers.cloudflare.com/cloudflare-one/team-and-resources/users/seat-management/).
 
@@ -232,16 +232,16 @@ The feature is on only when all six are set. A partial set stops the app at star
 | `CF_ACCESS_TEAM_DOMAIN` | `<team-name>.cloudflareaccess.com`. The team name is in Zero Trust, Settings ([setup](https://developers.cloudflare.com/cloudflare-one/setup/)). |
 | `CF_ACCESS_AUD` | Application Audience (AUD) tag: edit the application, Additional settings ([details](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)). |
 | `CF_ACCOUNT_ID` | Cloudflare account ID ([where to find it](https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/)). |
-| `CF_ACCESS_GROUP_ID` | `id` of the group from step 3. The API lists it: `curl -H "Authorization: Bearer $CF_API_TOKEN" https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/access/groups` |
+| `CF_ACCESS_POLICY_ID` | `id` of the policy from step 3. The token from step 5 lists only that policy: `curl -H "Authorization: Bearer $CF_API_TOKEN" https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/access/policies` |
 | `CF_API_TOKEN` | The token from step 5. Never logged or returned. |
-| `CF_ACCESS_ADMIN_EMAILS` | Comma list of emails always kept in the group, so it is never empty. Include the admin email from step 3. |
+| `CF_ACCESS_ADMIN_EMAILS` | Comma list of emails always kept in the policy, so it is never empty. Include the admin email from step 3. |
 
 ```yaml
     environment:
       CF_ACCESS_TEAM_DOMAIN: "example.cloudflareaccess.com"
       CF_ACCESS_AUD: "${CF_ACCESS_AUD}"
       CF_ACCOUNT_ID: "${CF_ACCOUNT_ID}"
-      CF_ACCESS_GROUP_ID: "${CF_ACCESS_GROUP_ID}"
+      CF_ACCESS_POLICY_ID: "${CF_ACCESS_POLICY_ID}"
       CF_API_TOKEN: "${CF_API_TOKEN}"
       CF_ACCESS_ADMIN_EMAILS: "admin@example.com"
       # Invite links are built from this, so use the guest hostname
