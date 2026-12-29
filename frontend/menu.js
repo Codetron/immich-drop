@@ -26,7 +26,6 @@
   try { senderInput.value = localStorage.getItem('immich_drop_sender_name') || ''; } catch (e) {}
   var ACCESS_ENABLED = false;
   var EMAIL_ENABLED = false;
-  var ACCESS_ERRORS = ['access_sync_failed', 'invalid_emails', 'emails_required', 'invite_email_disabled', 'invite_no_emails', 'invite_inactive', 'invalid_sender_name'];
 
   function toast(text, kind) {
     if (window.__header && window.__header.showToast) {
@@ -105,8 +104,12 @@
     }
 
     closeBtn.onclick = close;
+    // A press that starts inside the panel (selecting text) and ends on the overlay must not close it
+    var pressedOnOverlay = false;
+    dlg.onpointerdown = function (e) { pressedOnOverlay = e.target === dlg; };
     dlg.onclick = function (e) {
-      if (e.target === dlg) close();
+      if (e.target === dlg && pressedOnOverlay) close();
+      pressedOnOverlay = false;
     };
     document.addEventListener('keydown', onKey);
 
@@ -226,6 +229,7 @@
       try { localStorage.setItem('immich_drop_sender_name', payload.senderName); } catch (e) {}
     }
 
+    emailsEditor.unmark(emailsEditor.emails());
     btnCreate.disabled = true;
     btnCreate.textContent = 'Creating...';
     try {
@@ -236,7 +240,9 @@
       });
       var j = await r.json().catch(function () { return {}; });
       if (!r.ok) {
-        toast(ACCESS_ERRORS.indexOf(j.error) >= 0 ? window.__header.formatApiError(j.error) : 'Could not create invite link.', 'err');
+        // Nothing was created and the form stays as typed; the addresses Cloudflare held back say why
+        emailsEditor.mark(reasons(j.rejected || [], syncReason(j.error, 'Not saved', 'Create link')));
+        toast(window.__header.knownError(j.error, 'Could not create invite link.'), 'err');
         return;
       }
       var link = j.absoluteUrl || location.origin + j.url;
@@ -366,83 +372,76 @@
     return row.expiresAt ? new Date(row.expiresAt).toISOString().slice(0, 10) : '';
   }
 
-  // One modal for everything a row can change; Save sends one PATCH with the changed fields only
-  function openEdit(row, token) {
-    var base = { name: (row.name || '').trim(), day: dayOf(row), url: !!row.allowUrlUploads, sender: row.senderName || '' };
-    var saved = {};
-    // What the server holds per address: {lang, sent}
-    function setSaved(guests) {
-      row.guests = guests;
-      saved = {};
-      guests.forEach(function (g) { saved[g.email] = { lang: g.lang, sent: g.sent }; });
-    }
-    setSaved(row.guests || []);
-    var editor = null;
-    var handle;
-    var body = document.createElement('div');
+  var JSON_HEADERS = { 'Content-Type': 'application/json', Accept: 'application/json' };
 
-    var nameIn = document.createElement('input');
-    nameIn.type = 'text';
-    nameIn.className = 'input';
-    nameIn.value = row.name || '';
-    var dayIn = document.createElement('input');
-    dayIn.type = 'date';
-    dayIn.className = 'input';
-    dayIn.value = base.day;
+  // The red reason under an address when Cloudflare did not take it; `action` is the button to press again
+  function syncReason(key, what, action) {
+    var text = key === 'access_sync_failed' ? 'Cloudflare did not answer. Press ' + action + ' to try again.' : window.__header.knownError(key, '');
+    return what + ': ' + text;
+  }
+
+  // {address: text} for editor.mark
+  function reasons(addresses, text) {
+    var map = {};
+    addresses.forEach(function (a) { map[a] = text; });
+    return map;
+  }
+
+  function isSyncError(key) {
+    return key === 'access_sync_failed' || key === 'access_sync_refused';
+  }
+
+  // Email the link to these addresses of an invite; {ok, error, rejected, failed, guests}
+  async function postInviteEmail(token, emails) {
+    var r = await fetch('/api/invite/' + token + '/email', {
+      method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ emails: emails }),
+    });
+    var j = await r.json().catch(function () { return {}; });
+    return { ok: r.ok, error: j.error, rejected: j.rejected || [], failed: j.emailFailed || [], guests: j.guests };
+  }
+
+  // The Edit window: `edit` holds what the server has (row, base values, saved guests); the form holds what is typed
+  function buildEditForm(edit, onSend) {
+    var row = edit.row;
+    var form = { body: document.createElement('div'), editor: null, sendNew: null, senderIn: null };
+    form.nameIn = document.createElement('input');
+    form.nameIn.type = 'text';
+    form.nameIn.className = 'input';
+    form.nameIn.value = row.name || '';
+    form.dayIn = document.createElement('input');
+    form.dayIn.type = 'date';
+    form.dayIn.className = 'input';
+    form.dayIn.value = edit.base.day;
     var urlLabel = document.createElement('label');
     urlLabel.className = 'check-row mb-3';
-    var urlIn = document.createElement('input');
-    urlIn.type = 'checkbox';
-    urlIn.checked = base.url;
+    form.urlIn = document.createElement('input');
+    form.urlIn.type = 'checkbox';
+    form.urlIn.checked = edit.base.url;
     var urlText = document.createElement('span');
     urlText.textContent = 'Allow URL uploads';
-    urlLabel.appendChild(urlIn);
+    urlLabel.appendChild(form.urlIn);
     urlLabel.appendChild(urlText);
-    body.appendChild(formGroup('Name', nameIn, 'editName'));
-    body.appendChild(formGroup('Expires', dayIn, 'editExpires'));
-    body.appendChild(urlLabel);
-    var senderIn = null;
+    form.body.appendChild(formGroup('Name', form.nameIn, 'editName'));
+    form.body.appendChild(formGroup('Expires', form.dayIn, 'editExpires'));
+    form.body.appendChild(urlLabel);
     if (EMAIL_ENABLED) {
-      senderIn = document.createElement('input');
-      senderIn.type = 'text';
-      senderIn.maxLength = 60;
-      senderIn.className = 'input';
-      senderIn.value = base.sender;
-      var senderGroup = formGroup('Your name (optional)', senderIn, 'editSender');
+      form.senderIn = document.createElement('input');
+      form.senderIn.type = 'text';
+      form.senderIn.maxLength = 60;
+      form.senderIn.className = 'input';
+      form.senderIn.value = edit.base.sender;
+      var senderGroup = formGroup('Your name (optional)', form.senderIn, 'editSender');
       var senderHint = document.createElement('div');
       senderHint.className = 'form-hint';
       senderHint.textContent = 'Guests see it in the email.';
       senderGroup.appendChild(senderHint);
-      body.appendChild(senderGroup);
+      form.body.appendChild(senderGroup);
     }
-
-    var sendNew = null;
     if (ACCESS_ENABLED) {
-      var sendOne = async function (address, button) {
-        button.disabled = true;
-        try {
-          var r = await fetch('/api/invite/' + token + '/email', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ emails: [{ email: address, lang: editor.langOf(address) }] }),
-          });
-          var j = await r.json().catch(function () { return {}; });
-          if (!r.ok) {
-            toast(ACCESS_ERRORS.indexOf(j.error) >= 0 ? window.__header.formatApiError(j.error) : 'Could not send the email.', 'err');
-          } else {
-            setSaved(j.guests || row.guests);
-            toast(j.emailFailed.length ? 'Could not send to ' + address + '.' : 'Link sent to ' + address + '.', j.emailFailed.length ? 'err' : 'ok');
-          }
-        } catch (e) {
-          toast('Could not send the email.', 'err');
-        }
-        editor.render();
-        renderInvites();
-      };
       // Only saved addresses can be sent to; the state comes from the server
       var decorate = !EMAIL_ENABLED ? null : function (li, address) {
-        if (!saved[address]) return;
-        var isSent = saved[address].sent;
+        if (!edit.saved[address]) return;
+        var isSent = edit.saved[address].sent;
         var badge = document.createElement('span');
         badge.className = 'email-editor__state badge ' + (isSent ? 'badge--green' : 'badge--amber');
         badge.innerHTML = icon(isSent ? 'check' : 'clock', 12) + (isSent ? 'Sent' : 'Not sent');
@@ -451,106 +450,162 @@
         send.className = 'btn btn--sm email-editor__send';
         send.innerHTML = icon(isSent ? 'resend' : 'send', 14) + (isSent ? 'Send again' : 'Send');
         send.setAttribute('aria-label', send.textContent + ' to ' + address);
-        send.onclick = function () { sendOne(address, send); };
+        send.onclick = function () { onSend(address, send); };
         li.appendChild(badge);
         li.appendChild(send);
       };
-      editor = createEmailEditor(row.guests, decorate, 'editEmails');
-      editor.showLang(EMAIL_ENABLED);
-      body.appendChild(formGroup('Allowed emails', editor.el, 'editEmailsGroup', 'editEmails'));
+      form.editor = createEmailEditor(row.guests, decorate, 'editEmails');
+      form.editor.showLang(EMAIL_ENABLED);
+      form.body.appendChild(formGroup('Allowed emails', form.editor.el, 'editEmailsGroup', 'editEmails'));
       if (EMAIL_ENABLED) {
-        sendNew = document.createElement('input');
-        sendNew.type = 'checkbox';
-        sendNew.checked = true;
+        form.sendNew = document.createElement('input');
+        form.sendNew.type = 'checkbox';
+        form.sendNew.checked = true;
         var sendLabel = document.createElement('label');
         sendLabel.className = 'check-row';
         var sendText = document.createElement('span');
         sendText.textContent = 'Send the link to new addresses';
-        sendLabel.appendChild(sendNew);
+        sendLabel.appendChild(form.sendNew);
         sendLabel.appendChild(sendText);
-        body.appendChild(sendLabel);
+        form.body.appendChild(sendLabel);
+      }
+    }
+    form.cancel = document.createElement('button');
+    form.cancel.type = 'button';
+    form.cancel.className = 'btn';
+    form.cancel.textContent = 'Cancel';
+    form.save = document.createElement('button');
+    form.save.type = 'button';
+    form.save.className = 'btn btn--primary';
+    form.save.textContent = 'Save';
+    var footer = document.createElement('div');
+    footer.className = 'form-actions form-actions--end mt-3';
+    footer.appendChild(form.cancel);
+    footer.appendChild(form.save);
+    form.body.appendChild(footer);
+    return form;
+  }
+
+  // The PATCH body: only what differs from the server's values; null (with a message) when the addresses are not valid
+  function changedFields(edit, form) {
+    var payload = {};
+    var name = form.nameIn.value.trim();
+    if (name !== edit.base.name) payload.name = name;
+    // The date means the end of that day, as it always did; untouched, the stored time stays
+    if (form.dayIn.value !== edit.base.day) {
+      if (form.dayIn.value) {
+        var dt = new Date(form.dayIn.value);
+        dt.setHours(23, 59, 59, 999);
+        payload.expiresAt = dt.toISOString().slice(0, 19);
+      } else {
+        payload.expiresAt = null;
+      }
+    }
+    if (form.urlIn.checked !== edit.base.url) payload.allowUrlUploads = form.urlIn.checked;
+    if (form.senderIn && form.senderIn.value.trim() !== edit.base.sender) payload.senderName = form.senderIn.value.trim();
+    if (form.editor) {
+      var emails = form.editor.emails();
+      if (!emails.length) {
+        form.editor.setMessage('Keep at least one address.');
+        return null;
+      }
+      var langChanged = emails.some(function (a) { return edit.saved[a] && edit.saved[a].lang !== form.editor.langOf(a); });
+      if (emails.some(function (a) { return !edit.saved[a]; }) || emails.length !== Object.keys(edit.saved).length || langChanged) {
+        payload.emails = form.editor.payload();
+      }
+    }
+    return payload;
+  }
+
+  // One modal for everything a row can change; Save sends one PATCH with the changed fields only
+  function openEdit(row, token) {
+    var edit = { row: row, token: token, saved: {}, base: { name: (row.name || '').trim(), day: dayOf(row), url: !!row.allowUrlUploads, sender: row.senderName || '' } };
+    // What the server holds per address: {lang, sent}
+    function setSaved(guests) {
+      edit.saved = {};
+      guests.forEach(function (g) { edit.saved[g.email] = { lang: g.lang, sent: g.sent }; });
+    }
+    setSaved(row.guests || []);
+    var handle;
+    var form = buildEditForm(edit, sendOne);
+    var editor = form.editor;
+
+    // The table and the saved states follow the server; the typed values and the marks stay
+    async function refresh(guests) {
+      await loadInvites();
+      edit.row = INVITES.filter(function (i) { return i.token === token; })[0] || edit.row;
+      setSaved(guests || edit.row.guests || []);
+      if (editor) editor.render();
+    }
+
+    // The email of one send: the rows that Cloudflare held back show why, the others are cleared
+    function showSend(res, addresses) {
+      var unmark = res.ok ? addresses : addresses.filter(function (a) { return res.rejected.indexOf(a) < 0; });
+      editor.unmark(unmark);
+      editor.mark(reasons(res.rejected, syncReason(res.error, 'Not sent', 'Send')));
+    }
+
+    async function sendOne(address, button) {
+      button.disabled = true;
+      try {
+        var res = await postInviteEmail(token, [{ email: address, lang: editor.langOf(address) }]);
+        showSend(res, [address]);
+        if (!res.ok) {
+          toast(window.__header.knownError(res.error, 'Could not send the email.'), 'err');
+        } else {
+          toast(res.failed.length ? 'Could not send to ' + address + '.' : 'Link sent to ' + address + '.', res.failed.length ? 'err' : 'ok');
+        }
+        await refresh(res.ok ? res.guests : null);
+      } catch (e) {
+        toast('Could not send the email.', 'err');
+        editor.render();
       }
     }
 
-    var cancel = document.createElement('button');
-    cancel.type = 'button';
-    cancel.className = 'btn';
-    cancel.textContent = 'Cancel';
-    cancel.onclick = function () { handle.close(); };
-    var save = document.createElement('button');
-    save.type = 'button';
-    save.className = 'btn btn--primary';
-    save.textContent = 'Save';
-    var footer = document.createElement('div');
-    footer.className = 'form-actions form-actions--end mt-3';
-    footer.appendChild(cancel);
-    footer.appendChild(save);
-    body.appendChild(footer);
-
-    save.onclick = async function () {
+    form.cancel.onclick = function () { handle.close(); };
+    form.save.onclick = async function () {
       if (editor && !editor.commit()) return;
-      var payload = {};
-      var name = nameIn.value.trim();
-      if (name !== base.name) payload.name = name;
-      // The date means the end of that day, as it always did; untouched, the stored time stays
-      if (dayIn.value !== base.day) {
-        if (dayIn.value) {
-          var dt = new Date(dayIn.value);
-          dt.setHours(23, 59, 59, 999);
-          payload.expiresAt = dt.toISOString().slice(0, 19);
-        } else {
-          payload.expiresAt = null;
-        }
-      }
-      if (urlIn.checked !== base.url) payload.allowUrlUploads = urlIn.checked;
-      if (senderIn && senderIn.value.trim() !== base.sender) payload.senderName = senderIn.value.trim();
-      var emails = editor ? editor.emails() : [];
-      if (editor && !emails.length) {
-        editor.setMessage('Keep at least one address.');
-        return;
-      }
-      var before = Object.keys(saved);
-      var added = emails.filter(function (a) { return !saved[a]; });
-      var langChanged = emails.some(function (a) { return saved[a] && saved[a].lang !== editor.langOf(a); });
-      if (editor && (added.length || emails.length !== before.length || langChanged)) payload.emails = editor.payload();
+      var payload = changedFields(edit, form);
+      if (!payload) return;
       if (!Object.keys(payload).length) {
         handle.close();
         return;
       }
-      save.disabled = true;
+      var emails = editor ? editor.emails() : [];
+      var added = emails.filter(function (a) { return !edit.saved[a]; });
+      form.save.disabled = true;
       try {
-        var r = await fetch('/api/invite/' + token, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify(payload),
-        });
+        var r = await fetch('/api/invite/' + token, { method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify(payload) });
         var j = await r.json().catch(function () { return {}; });
-        if (!r.ok) {
-          toast(ACCESS_ERRORS.indexOf(j.error) >= 0 ? window.__header.formatApiError(j.error) : 'Could not update link.', 'err');
+        var rejected = r.status === 502 && isSyncError(j.error) && j.rejected ? j.rejected : null;
+        if (!r.ok && !rejected) {
+          toast(window.__header.knownError(j.error, 'Could not update link.'), 'err');
           return;
         }
-        notify(j, 'Link updated.');
-        base = { name: name, day: dayIn.value, url: urlIn.checked, sender: senderIn ? senderIn.value.trim() : base.sender };
-        row.senderName = base.sender;
+        // The server saved everything but the addresses it lists as rejected
+        edit.base = { name: form.nameIn.value.trim(), day: form.dayIn.value, url: form.urlIn.checked, sender: form.senderIn ? form.senderIn.value.trim() : edit.base.sender };
+        edit.row.senderName = edit.base.sender;
+        var kept = emails.filter(function (a) { return !rejected || rejected.indexOf(a) < 0; });
         if (payload.emails) {
-          setSaved(emails.map(function (a) {
-            return { email: a, lang: editor.langOf(a), sent: !!(saved[a] && saved[a].sent) };
-          }));
+          setSaved(kept.map(function (a) { return { email: a, lang: editor.langOf(a), sent: !!(edit.saved[a] && edit.saved[a].sent) }; }));
         }
+        if (rejected) {
+          editor.mark(reasons(rejected, syncReason(j.error, 'Not saved', 'Save')));
+          toast(window.__header.knownError(j.error, 'Could not update link.'), 'err');
+          await refresh();
+          return;
+        }
+        editor && editor.unmark(emails);
+        notify(j, 'Link updated.');
         var failed = [];
-        if (sendNew && sendNew.checked && added.length) {
-          var rs = await fetch('/api/invite/' + token + '/email', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ emails: added }),
-          });
-          var js = await rs.json().catch(function () { return {}; });
-          failed = rs.ok ? js.emailFailed : added;
-          if (rs.ok) setSaved(js.guests || row.guests);
+        if (form.sendNew && form.sendNew.checked && added.length) {
+          var res = await postInviteEmail(token, added);
+          showSend(res, added);
+          failed = res.ok ? res.failed : added;
+          if (res.ok) setSaved(res.guests || edit.row.guests);
         }
-        await loadInvites();
+        await refresh();
         if (failed.length) {
-          editor.render();
           toast('Saved. Not sent to: ' + failed.join(', ') + '. Use Send to try again.', 'warn');
           return;
         }
@@ -558,7 +613,7 @@
       } catch (e) {
         toast('Could not update link.', 'err');
       } finally {
-        save.disabled = false;
+        form.save.disabled = false;
       }
     };
 
@@ -567,7 +622,7 @@
       var b = invitesTBody.querySelector('.btnEdit[data-token="' + token + '"]');
       if (b) b.focus();
     } };
-    handle = openModal('Edit link', body, false, trigger);
+    handle = openModal('Edit link', form.body, false, trigger);
   }
 
   function renderInvites() {

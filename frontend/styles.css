@@ -387,6 +387,23 @@ textarea.input {
 .email-editor__send { grid-column: 3; justify-content: center; gap: 6px; }
 .email-editor__row .email-editor__lang { grid-column: 4; }
 .email-editor__row .email-editor__btn { grid-column: 5; }
+/* Not saved or not sent: red background and edge, an icon and the reason, so it is not only a colour */
+.email-editor__row--rejected {
+  background: var(--red-bg);
+  /* The red goes past the row on both sides, so the columns do not move */
+  box-shadow: -8px 0 0 var(--red-bg), 8px 0 0 var(--red-bg), -11px 0 0 var(--red-text);
+  border-bottom-color: var(--red-border);
+}
+.email-editor__reason {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--red-text);
+  font-size: 0.8125rem;
+}
+.email-editor__reason svg { flex: 0 0 auto; margin-top: 2px; }
 .email-editor__addr {
   grid-column: 1;
   font-size: 0.875rem;

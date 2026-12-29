@@ -9,6 +9,7 @@
     send: '<path d="M10.03 15.76a3 3 0 0 0-1.8-1.8l-5.71-2.08a1 1 0 0 1 .1-1.8l17-7a1 1 0 0 1 1.3 1.3l-7 17a1 1 0 0 1-1.86-.04z"/><path d="M20.7 3.3 9.34 14.66"/>',
     resend: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
     check: '<path d="M20 6 9 17l-5-5"/>',
+    alert: '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
     clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
   };
   var LANGS = [];
@@ -48,10 +49,14 @@
   }
 
   // Address list: an input with "+" above one row per address; decorate(li, address) adds per-row extras.
-  // initial is [{email, lang}]; the language selects show only after showLang(true)
+  // initial is [{email, lang}]; the language selects show only after showLang(true).
+  // mark({address: text}) shows a red state with the reason under those rows, until unmark or the address is removed
   function createEmailEditor(initial, decorate, inputId) {
     var items = (initial || []).map(function (g) { return { email: g.email, lang: g.lang }; });
     var withLang = false;
+    // {address: {text, announced}}: the reason is read out by screen readers when it first appears, not at every redraw
+    var marks = {};
+    var uid = 0;
     var root = document.createElement('div');
     root.className = 'email-editor';
     var addRow = document.createElement('div');
@@ -64,7 +69,7 @@
     input.setAttribute('inputmode', 'email');
     input.setAttribute('aria-label', 'Email address to add');
     if (inputId) input.id = inputId;
-    var addLang = langSelect('');
+    var addLang = langSelect(preferredLang());
     var plus = document.createElement('button');
     plus.type = 'button';
     plus.className = 'btn btn--icon email-editor__btn';
@@ -110,11 +115,27 @@
         rm.setAttribute('aria-label', 'Remove ' + g.email);
         rm.onclick = function () {
           items.splice(items.indexOf(g), 1);
+          delete marks[g.email];
           msg.textContent = '';
           render();
           input.focus();
         };
         li.appendChild(rm);
+        var mark = marks[g.email];
+        if (mark) {
+          li.classList.add('email-editor__row--rejected');
+          var why = document.createElement('div');
+          why.className = 'email-editor__reason';
+          why.id = 'emailReason' + (uid++);
+          if (!mark.announced) {
+            why.setAttribute('role', 'alert');
+            mark.announced = true;
+          }
+          why.innerHTML = icon('alert', 14) + '<span></span>';
+          why.lastChild.textContent = mark.text;
+          addr.setAttribute('aria-describedby', why.id);
+          li.appendChild(why);
+        }
         list.appendChild(li);
       });
     }
@@ -174,7 +195,12 @@
       setMessage: function (text) { msg.textContent = text; },
       // Adds what is typed but not yet added; false (with a message) when it cannot be
       commit: function () { return input.value.trim() ? addText(input.value) : true; },
-      reset: function () { items = []; input.value = ''; msg.textContent = ''; render(); },
+      mark: function (reasons) {
+        Object.keys(reasons).forEach(function (a) { marks[a] = { text: reasons[a], announced: false }; });
+        render();
+      },
+      unmark: function (addresses) { addresses.forEach(function (a) { delete marks[a]; }); render(); },
+      reset: function () { items = []; marks = {}; input.value = ''; msg.textContent = ''; render(); },
     };
   }
 

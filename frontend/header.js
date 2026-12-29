@@ -28,9 +28,12 @@
     chunked_uploads_disabled: 'Chunked uploads are disabled on this server.',
     access_required: 'Verify your email address to use this invite.',
     access_email_mismatch: 'This invite is not for the email address you signed in with.',
-    access_sync_failed: 'Could not update Cloudflare Access. Try again.',
+    access_sync_failed: 'Cloudflare did not answer.',
+    access_sync_refused: 'Cloudflare refused the change. Trying again will not help: check the address and the Cloudflare setup.',
     invalid_emails: 'Enter valid email addresses.',
     emails_required: 'Enter at least one email address.',
+    invalid_language: 'This email language is not available.',
+    invalid_expiry: 'This expiry date is not valid.',
     invalid_sender_name: 'The name can have up to 60 characters.',
     invite_email_disabled: 'Sending email is not enabled on this server.',
     invite_no_emails: 'This invite has no email addresses.',
@@ -42,6 +45,11 @@
     const key = String(code).trim();
     if (ERROR_MESSAGES[key]) return ERROR_MESSAGES[key];
     return key;
+  }
+
+  // The text of a known error key, else the fallback (the key itself is never shown)
+  function knownError(code, fallback) {
+    return ERROR_MESSAGES[String(code || '').trim()] || fallback;
   }
 
   function applyTheme(mode) {
@@ -220,5 +228,6 @@
     getConfig,
     copyText,
     formatApiError,
+    knownError,
   };
 })();
