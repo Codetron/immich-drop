@@ -6,7 +6,9 @@ Reads ONLY from .env; there is NO runtime mutation from the UI.
 from __future__ import annotations
 import os
 from dataclasses import dataclass
+import re
 import secrets
+from email.utils import parseaddr
 from dotenv import load_dotenv
 
 
@@ -14,6 +16,11 @@ CF_ACCESS_FIELDS = (
     "cf_access_team_domain", "cf_access_aud", "cf_account_id",
     "cf_access_policy_id", "cf_api_token", "cf_access_admin_emails",
 )
+
+
+SMTP_SECURITY_MODES = ("starttls", "tls", "none")
+# The address part of SMTP_FROM: it becomes the envelope sender and the domain of the Message-ID
+_SENDER_RE = re.compile(r"^[^@\s<>,;\"]+@[^@\s<>,;\"]+$")
 
 
 @dataclass
@@ -48,6 +55,12 @@ class Settings:
     cf_access_policy_id: str = ""
     cf_api_token: str = ""
     cf_access_admin_emails: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_security: str = "starttls"
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
 
     @property
     def normalized_base_url(self) -> str:
@@ -59,9 +72,43 @@ class Settings:
         """True when every Cloudflare Access variable is set (load_settings refuses a partial set)."""
         return all(getattr(self, f) for f in CF_ACCESS_FIELDS)
 
+    @property
+    def smtp_sender(self) -> str:
+        """The address of SMTP_FROM, without the display name."""
+        return parseaddr(self.smtp_from)[1]
+
+    @property
+    def invite_email_enabled(self) -> bool:
+        """True when SMTP is configured (load_settings refuses it without email-restricted invites)."""
+        return bool(self.smtp_host and self.smtp_from and self.access_invites_enabled)
+
     def too_large(self, size: int) -> bool:
         """True when size exceeds MAX_UPLOAD_SIZE_MB (0 means no limit)."""
         return 0 < self.max_upload_size_mb * 1024 * 1024 < size
+
+def load_smtp(cf_access_on: bool) -> dict:
+    """Read the SMTP_* variables; a wrong combination raises ValueError naming variables only."""
+    def env(name: str) -> str:
+        return os.getenv(name, "").strip()
+    host, sender, security = env("SMTP_HOST"), env("SMTP_FROM"), env("SMTP_SECURITY").lower() or "starttls"
+    if bool(host) != bool(sender):
+        raise ValueError("Invite emails need both SMTP_HOST and SMTP_FROM; missing: " + ("SMTP_FROM" if host else "SMTP_HOST"))
+    if host and not cf_access_on:
+        raise ValueError("SMTP_HOST needs email-restricted invites: set the CF_* variables too")
+    if security not in SMTP_SECURITY_MODES:
+        raise ValueError("SMTP_SECURITY must be one of: " + ", ".join(SMTP_SECURITY_MODES))
+    if sender and (not _SENDER_RE.match(parseaddr(sender)[1]) or re.search(r"[\x00-\x1f]", sender)):
+        raise ValueError("SMTP_FROM must be an address such as noreply@example.com or Name <noreply@example.com>")
+    try:
+        port = int(env("SMTP_PORT") or "587")
+    except ValueError:
+        raise ValueError("SMTP_PORT must be a number") from None
+    return {
+        "smtp_host": host, "smtp_port": port, "smtp_security": security,
+        "smtp_username": env("SMTP_USERNAME"), "smtp_password": os.getenv("SMTP_PASSWORD", ""),
+        "smtp_from": sender,
+    }
+
 
 def load_settings() -> Settings:
     """Load settings from .env, applying defaults when absent."""
@@ -118,6 +165,7 @@ def load_settings() -> Settings:
     if 0 < len(missing) < len(cf_access):
         # Never run half-protected: invites would be open to anyone who has the link
         raise ValueError("Access invites need all of the CF_* variables; missing: " + ", ".join(missing))
+    smtp = load_smtp(cf_access_on=not missing)
     return Settings(
         immich_base_url=base,
         immich_api_key=api_key,
@@ -143,4 +191,5 @@ def load_settings() -> Settings:
         test_connection_enabled=test_connection_enabled,
         test_connection_show_hostname=test_connection_show_hostname,
         **cf_access,
+        **smtp,
     )

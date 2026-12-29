@@ -30,7 +30,7 @@ COPY . /immich_drop
 
 # Ensure all source files are readable (fix permission issues)
 RUN chmod 644 /immich_drop/*.py /immich_drop/app/*.py && \
-    chmod -R u=rwX,go=rX /immich_drop/frontend && \
+    chmod -R u=rwX,go=rX /immich_drop/frontend /immich_drop/app/email_templates && \
     chmod 755 /immich_drop /immich_drop/app
 
 # Data dir for SQLite (state.db)

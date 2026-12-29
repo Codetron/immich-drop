@@ -39,7 +39,7 @@ except Exception:
     qrcode = None
 
 from app.config import Settings, load_settings
-from app import cf_access, db, immich_client
+from app import cf_access, db, immich_client, invite_email
 from app.immich_client import to_immich_iso
 from app.utils import file_size, sha1_hex
 from app.job_manager import cleanup_expired
@@ -438,6 +438,9 @@ async def api_config() -> dict:
         "social_media_uploads": SETTINGS.social_media_uploads,
         "test_connection_enabled": SETTINGS.test_connection_enabled,
         "access_invites_enabled": SETTINGS.access_invites_enabled,
+        "invite_email_enabled": SETTINGS.invite_email_enabled,
+        "invite_email_langs": list(invite_email.LANGS) if SETTINGS.invite_email_enabled else [],
+        "invite_email_lang": invite_email.DEFAULT_LANG,
     }
 
 async def access_denied(request: Request, invite_token: str) -> Optional[JSONResponse]:
@@ -1478,10 +1481,17 @@ async def api_invites_create(request: Request) -> JSONResponse:
     invite_password = (body or {}).get("password")
     expires_days = (body or {}).get("expiresDays")
     allow_url_uploads = 1 if (body or {}).get("allowUrlUploads") is True else 0
-    emails = ""
+    send_email = (body or {}).get("sendEmail") is True
+    if send_email and not SETTINGS.invite_email_enabled:
+        return JSONResponse({"error": "invite_email_disabled"}, status_code=400)
+    try:
+        sender_name = invite_email.parse_sender_name((body or {}).get("senderName"))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    emails, langs = "", {}
     if SETTINGS.access_invites_enabled:
         try:
-            emails = cf_access.parse_emails((body or {}).get("emails"))
+            emails, langs = invite_email.parse_guests((body or {}).get("emails"))
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
     # Normalize max_uses
@@ -1531,7 +1541,8 @@ async def api_invites_create(request: Request) -> JSONResponse:
                 "INSERT INTO invites (token, album_id, album_name, max_uses, expires_at, owner_user_id, owner_email, owner_name, name, allow_url_uploads) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (token, resolved_album_id, album_name, max_uses, expires_at, owner_user_id, owner_email, owner_name, default_link_name, allow_url_uploads)
             )
-        cur.execute("UPDATE invites SET emails = ? WHERE token = ?", (emails, token))
+        info = {e: {"lang": langs.get(e, invite_email.DEFAULT_LANG), "sent": False} for e in emails.split(",") if e}
+        cur.execute("UPDATE invites SET emails = ?, email_info = ?, sender_name = ? WHERE token = ?", (emails, json.dumps(info), sender_name or None, token))
         conn.commit()
         conn.close()
     except Exception as e:
@@ -1544,7 +1555,12 @@ async def api_invites_create(request: Request) -> JSONResponse:
         conn.commit()
         conn.close()
         return JSONResponse({"error": "access_sync_failed"}, status_code=502)
+    result = {}
+    if send_email:
+        # After the sync: a guest must never get a link Cloudflare would still turn away. A failure keeps the invite
+        result["emailFailed"] = await email_invite(request, token, emails.split(","), expires_at)
     return JSONResponse({
+        **result,
         "ok": True,
         "token": token,
         "url": f"/invite/{token}",
@@ -1556,6 +1572,79 @@ async def api_invites_create(request: Request) -> JSONResponse:
         "name": default_link_name,
         "allowUrlUploads": bool(allow_url_uploads),
     })
+
+def update_email_info(token: str, langs: Optional[dict] = None, sent: Optional[list] = None) -> None:
+    """Save languages and mark addresses as sent in one write transaction; addresses not on the invite are ignored."""
+    conn = db.connect()
+    try:
+        # Two sends at once queue here instead of overwriting each other's update
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT COALESCE(emails,''), email_info FROM invites WHERE token = ?", (token,)).fetchone()
+        if row:
+            info = {g["email"]: {"lang": g["lang"], "sent": g["sent"]} for g in invite_email.guests(*row)}
+            for address, lang in (langs or {}).items():
+                if address in info:
+                    info[address]["lang"] = lang
+            for address in sent or []:
+                if address in info:
+                    info[address]["sent"] = True
+            conn.execute("UPDATE invites SET email_info = ? WHERE token = ?", (json.dumps(info), token))
+        conn.commit()
+    finally:
+        conn.close()
+
+def guests_of(token: str) -> list[dict]:
+    """[{email, lang, sent}] of an invite."""
+    conn = db.connect()
+    row = conn.execute("SELECT COALESCE(emails,''), email_info FROM invites WHERE token = ?", (token,)).fetchone()
+    conn.close()
+    return invite_email.guests(*row) if row else []
+
+async def email_invite(request: Request, token: str, addresses: list[str], expires_at: Optional[str]) -> list[str]:
+    """Email the link to these addresses, each in its stored language, and record the ones that got it; returns the failed."""
+    lang = {g["email"]: g["lang"] for g in guests_of(token)}
+    conn = db.connect()
+    album, sender = conn.execute("SELECT COALESCE(album_name,''), COALESCE(sender_name,'') FROM invites WHERE token = ?", (token,)).fetchone()
+    conn.close()
+    failed = await invite_email.send_invite(
+        SETTINGS, [(a, lang.get(a, invite_email.DEFAULT_LANG)) for a in addresses], invite_url(request, token), expires_at,
+        sender, album)
+    update_email_info(token, sent=[a for a in addresses if a not in failed])
+    return failed
+
+def invite_status(max_uses, used_count, expires_at, claimed, disabled, now: datetime):
+    """(max_uses as int, remaining uses or None, active, inactive reason) of an invite row."""
+    try:
+        max_uses_int = int(max_uses) if max_uses is not None else -1
+    except Exception:
+        max_uses_int = -1
+    remaining = None
+    try:
+        if max_uses_int >= 0:
+            remaining = int(max_uses_int) - int(used_count or 0)
+    except Exception:
+        remaining = None
+    expired = False
+    if expires_at:
+        try:
+            expired = now > datetime.fromisoformat(expires_at)
+        except Exception:
+            expired = False
+    inactive_reason = None
+    active = True
+    if (max_uses_int == 1 and claimed) or (remaining is not None and remaining <= 0):
+        active = False
+        inactive_reason = "claimed" if max_uses_int == 1 else "exhausted"
+    if expired:
+        active = False
+        inactive_reason = inactive_reason or "expired"
+    try:
+        if int(disabled) == 1:
+            active = False
+            inactive_reason = "disabled"
+    except Exception:
+        pass
+    return max_uses_int, remaining, active, inactive_reason
 
 @app.get("/api/invites")
 async def api_invites_list(request: Request) -> JSONResponse:
@@ -1586,7 +1675,7 @@ async def api_invites_list(request: Request) -> JSONResponse:
             like = f"%{q}%"
             cur.execute(
                 """
-                SELECT token, name, album_id, album_name, max_uses, used_count, expires_at, COALESCE(claimed,0), COALESCE(disabled,0), created_at, COALESCE(allow_url_uploads,0), COALESCE(emails,'')
+                SELECT token, name, album_id, album_name, max_uses, used_count, expires_at, COALESCE(claimed,0), COALESCE(disabled,0), created_at, COALESCE(allow_url_uploads,0), COALESCE(emails,''), email_info, COALESCE(sender_name,'')
                 FROM invites
                 WHERE owner_user_id = ? AND (
                     COALESCE(name,'') LIKE ? OR COALESCE(album_name,'') LIKE ? OR token LIKE ?
@@ -1596,7 +1685,7 @@ async def api_invites_list(request: Request) -> JSONResponse:
             )
         else:
             cur.execute(
-                f"SELECT token, name, album_id, album_name, max_uses, used_count, expires_at, COALESCE(claimed,0), COALESCE(disabled,0), created_at, COALESCE(allow_url_uploads,0), COALESCE(emails,'') FROM invites WHERE owner_user_id = ? ORDER BY {sort_sql}",
+                f"SELECT token, name, album_id, album_name, max_uses, used_count, expires_at, COALESCE(claimed,0), COALESCE(disabled,0), created_at, COALESCE(allow_url_uploads,0), COALESCE(emails,''), email_info, COALESCE(sender_name,'') FROM invites WHERE owner_user_id = ? ORDER BY {sort_sql}",
                 (owner_user_id,)
             )
         rows = cur.fetchall()
@@ -1606,37 +1695,8 @@ async def api_invites_list(request: Request) -> JSONResponse:
         return JSONResponse({"error": "db_error"}, status_code=500)
     items = []
     now = datetime.utcnow()
-    for (token, name, album_id, album_name, max_uses, used_count, expires_at, claimed, disabled, created_at, allow_url, emails) in rows:
-        try:
-            max_uses_int = int(max_uses) if max_uses is not None else -1
-        except Exception:
-            max_uses_int = -1
-        remaining = None
-        try:
-            if max_uses_int >= 0:
-                remaining = int(max_uses_int) - int(used_count or 0)
-        except Exception:
-            remaining = None
-        expired = False
-        if expires_at:
-            try:
-                expired = now > datetime.fromisoformat(expires_at)
-            except Exception:
-                expired = False
-        inactive_reason = None
-        active = True
-        if (max_uses_int == 1 and claimed) or (remaining is not None and remaining <= 0):
-            active = False
-            inactive_reason = "claimed" if max_uses_int == 1 else "exhausted"
-        if expired:
-            active = False
-            inactive_reason = inactive_reason or "expired"
-        try:
-            if int(disabled) == 1:
-                active = False
-                inactive_reason = "disabled"
-        except Exception:
-            pass
+    for (token, name, album_id, album_name, max_uses, used_count, expires_at, claimed, disabled, created_at, allow_url, emails, email_info, sender_name) in rows:
+        max_uses_int, remaining, active, inactive_reason = invite_status(max_uses, used_count, expires_at, claimed, disabled, now)
         items.append({
             "token": token,
             "absoluteUrl": invite_url(request, token),
@@ -1652,6 +1712,8 @@ async def api_invites_list(request: Request) -> JSONResponse:
             "createdAt": created_at,
             "allowUrlUploads": bool(allow_url),
             "emails": emails.split(",") if emails else [],
+            "guests": invite_email.guests(emails, email_info),
+            "senderName": sender_name,
         })
     return JSONResponse({"items": items})
 
@@ -1719,11 +1781,19 @@ async def api_invite_update(token: str, request: Request) -> JSONResponse:
     if "allowUrlUploads" in (body or {}):
         fields.append("allow_url_uploads = ?")
         params.append(1 if (body or {}).get("allowUrlUploads") is True else 0)
-    if SETTINGS.access_invites_enabled and "emails" in (body or {}):
+    if "senderName" in (body or {}):
         try:
-            params.append(cf_access.parse_emails(body["emails"]))
+            fields.append("sender_name = ?")
+            params.append(invite_email.parse_sender_name(body["senderName"]) or None)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
+    new_emails = None
+    if SETTINGS.access_invites_enabled and "emails" in (body or {}):
+        try:
+            new_emails, new_langs = invite_email.parse_guests(body["emails"])
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        params.append(new_emails)
         fields.append("emails = ?")
     # Reset usage
     reset_usage = bool((body or {}).get("resetUsage"))
@@ -1737,8 +1807,18 @@ async def api_invite_update(token: str, request: Request) -> JSONResponse:
             )
             if reset_usage:
                 cur.execute("UPDATE invites SET used_count = 0, claimed = 0, claimed_at = NULL, claimed_by_session = NULL WHERE token = ? AND owner_user_id = ?", (token, owner_user_id))
-            conn.commit()
             updated = conn.total_changes
+            if new_emails is not None:
+                # Known addresses keep their language and state unless a new language is given; new ones are en, not sent
+                row = cur.execute("SELECT COALESCE(emails,''), email_info FROM invites WHERE token = ?", (token,)).fetchone()
+                if row:
+                    old = {g["email"]: g for g in invite_email.guests(*row)}
+                    info = {}
+                    for e in new_emails.split(","):
+                        g = old.get(e, {"lang": invite_email.DEFAULT_LANG, "sent": False})
+                        info[e] = {"lang": new_langs.get(e, g["lang"]), "sent": g["sent"]}
+                    cur.execute("UPDATE invites SET email_info = ? WHERE token = ? AND owner_user_id = ?", (json.dumps(info), token, owner_user_id))
+            conn.commit()
             conn.close()
         else:
             updated = 0
@@ -1818,6 +1898,46 @@ async def api_invites_delete(request: Request) -> JSONResponse:
         logger.exception("Bulk delete failed: %s", e)
         return JSONResponse({"error": "db_error"}, status_code=500)
     return await synced_response({"ok": True, "deleted": changed})
+
+@app.post("/api/invite/{token}/email")
+async def api_invite_email(token: str, request: Request) -> JSONResponse:
+    """Email the link to the addresses of the invite that did not get it yet, or to the ones in body `emails` (owner-only)."""
+    if not request.session.get("accessToken"):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if not SETTINGS.invite_email_enabled:
+        return JSONResponse({"error": "invite_email_disabled"}, status_code=400)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    owner_user_id = str(request.session.get("userId") or "")
+    conn = db.connect()
+    row = conn.execute(
+        "SELECT max_uses, used_count, expires_at, COALESCE(claimed,0), COALESCE(disabled,0), COALESCE(emails,''), email_info "
+        "FROM invites WHERE token = ? AND owner_user_id = ?", (token, owner_user_id)
+    ).fetchone()
+    conn.close()
+    if not row:
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    max_uses, used_count, expires_at, claimed, disabled, emails, email_info = row
+    if not emails:
+        return JSONResponse({"error": "invite_no_emails"}, status_code=400)
+    if not invite_status(max_uses, used_count, expires_at, claimed, disabled, datetime.utcnow())[2]:
+        return JSONResponse({"error": "invite_inactive"}, status_code=400)
+    on_invite = emails.split(",")
+    if isinstance(body, dict) and "emails" in body:
+        try:
+            requested, langs = invite_email.parse_guests(body["emails"])
+        except ValueError as e:
+            return JSONResponse({"error": "invalid_emails" if str(e) == "emails_required" else str(e)}, status_code=400)
+        targets = requested.split(",")
+        if not set(targets) <= set(on_invite):
+            return JSONResponse({"error": "invalid_emails"}, status_code=400)
+        update_email_info(token, langs=langs)
+    else:
+        targets = [g["email"] for g in invite_email.guests(emails, email_info) if not g["sent"]]
+    failed = await email_invite(request, token, targets, expires_at) if targets else []
+    return JSONResponse({"ok": True, "emailFailed": failed, "guests": guests_of(token)})
 
 @app.get("/api/invite/{token}/uploads")
 async def api_invite_uploads(token: str, request: Request) -> JSONResponse:
