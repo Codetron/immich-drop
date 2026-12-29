@@ -328,7 +328,7 @@
       var row = INVITES[i];
       var status = statusBadge(row);
       var uses = row.maxUses < 0 ? String(row.used || 0) + ' / Unlimited' : (row.used || 0) + ' / ' + row.maxUses;
-      var url = location.origin + '/invite/' + row.token;
+      var url = row.absoluteUrl;
       var nameEsc = escAttr(row.name);
       var expVal = row.expiresAt ? new Date(row.expiresAt).toISOString().slice(0, 10) : '';
       var expTitle = row.expiresAt ? new Date(row.expiresAt).toLocaleString() : 'Never expires';

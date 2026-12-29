@@ -1435,6 +1435,11 @@ def verify_password(stored: str, pw: Optional[str]) -> bool:
     except Exception:
         return False
 
+def invite_url(request: Request, token: str) -> str:
+    """Absolute invite link on PUBLIC_BASE_URL if set, else on the request base."""
+    base_url = SETTINGS.public_base_url.strip() or str(request.base_url)
+    return f"{base_url.rstrip('/')}/invite/{token}"
+
 @app.post("/api/invites")
 async def api_invites_create(request: Request) -> JSONResponse:
     """Create an invite link for uploads with optional expiry and max uses."""
@@ -1517,17 +1522,11 @@ async def api_invites_create(request: Request) -> JSONResponse:
         conn.commit()
         conn.close()
         return JSONResponse({"error": "access_sync_failed"}, status_code=502)
-    # Build absolute URL using PUBLIC_BASE_URL if set, else request base
-    try:
-        base_url = SETTINGS.public_base_url.strip().rstrip('/') if SETTINGS.public_base_url else str(request.base_url).rstrip('/')
-    except Exception:
-        base_url = str(request.base_url).rstrip('/')
-    absolute = f"{base_url}/invite/{token}"
     return JSONResponse({
         "ok": True,
         "token": token,
         "url": f"/invite/{token}",
-        "absoluteUrl": absolute,
+        "absoluteUrl": invite_url(request, token),
         "albumId": resolved_album_id,
         "albumName": album_name,
         "maxUses": max_uses,
@@ -1618,6 +1617,7 @@ async def api_invites_list(request: Request) -> JSONResponse:
             pass
         items.append({
             "token": token,
+            "absoluteUrl": invite_url(request, token),
             "name": name,
             "albumId": album_id,
             "albumName": album_name,

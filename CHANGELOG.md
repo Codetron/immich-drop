@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file.
 - `detect_file_type` no longer reports a BMP for plain text that starts with `BM`.
 
 ### Fixed
+- The invite list in the admin menu built its links (copy, QR code, open) from the address of the open page. They now use `PUBLIC_BASE_URL`, like the link shown when the invite is created. `GET /api/invites` returns it as `absoluteUrl`.
 - Uploads held the whole file in memory (several copies for chunked ones). Chunks are now written to disk as they arrive and joined on disk. Hashing, EXIF reads and the forward to Immich read the file in 1 MiB blocks off the event loop.
 - `PATCH /api/invite/{token}` stored `expiresAt` as given. A value with a timezone (such as `2030-01-01T00:00:00Z`) made the expiry check fail silently, so an expired invite still accepted uploads. It is now stored as naive UTC, and a value that is not an ISO date gets 400 `invalid_expiry`.
 
