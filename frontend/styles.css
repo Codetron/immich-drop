@@ -251,17 +251,6 @@ input[type="checkbox"]:focus-visible {
 
 .btn--full { width: 100%; }
 
-.btn-save--dirty {
-  border-color: var(--accent);
-  background: var(--accent-subtle);
-  color: var(--accent);
-  opacity: 1 !important;
-}
-.btn-save--dirty:hover:not(:disabled) {
-  background: var(--accent);
-  color: var(--accent-text);
-}
-
 .btn-label { display: none; }
 
 .form-actions {
@@ -319,6 +308,16 @@ input[type="checkbox"]:focus-visible {
   cursor: pointer;
 }
 
+/* Centered on the first line of the label */
+.check-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  line-height: inherit;
+  margin: calc((1lh - 16px) / 2) 0 0;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
 .check-row .form-hint {
   display: block;
 }
@@ -358,12 +357,42 @@ textarea.input {
 }
 .input::placeholder { color: var(--text-tertiary); }
 .input[readonly] { background: var(--bg); }
-.input--compact {
-  min-height: 34px;
-  padding: 5px 8px;
-  font-size: 0.8125rem;
+
+/* --- Email address editor --- */
+.email-editor__add { display: flex; gap: 8px; }
+.email-editor__add input[type="email"] { flex: 1 1 auto; min-width: 0; }
+.email-editor__msg { color: var(--red-text); margin-top: 4px; }
+.email-editor__msg:empty { display: none; }
+/* As wide as the longest code (PT-BR), the same in every row */
+.email-editor select.email-editor__lang { width: auto; min-width: 96px; flex: 0 0 auto; }
+.email-editor__btn { width: 40px; flex: 0 0 auto; padding-inline: 0; justify-content: center; }
+/* The rows share the columns of the list, so a longer label never moves the controls of one row only */
+.email-editor__list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto auto;
+  column-gap: 8px;
 }
-.input--date { width: 138px; }
+.email-editor__row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.email-editor__state { grid-column: 2; justify-content: center; gap: 4px; }
+.email-editor__send { grid-column: 3; justify-content: center; gap: 6px; }
+.email-editor__row .email-editor__lang { grid-column: 4; }
+.email-editor__row .email-editor__btn { grid-column: 5; }
+.email-editor__addr {
+  grid-column: 1;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.data-table .td-name { overflow-wrap: anywhere; }
 
 .form-group { margin-bottom: 14px; }
 .form-row {
@@ -899,12 +928,6 @@ textarea.input {
     min-height: 44px;
     padding: 10px 12px;
   }
-  .input--compact {
-    min-height: 40px;
-    font-size: 1rem;
-    padding: 8px 10px;
-  }
-  .input--date { width: 100%; }
 
   .btn { min-height: 44px; padding: 10px 14px; font-size: 0.875rem; }
   .btn--sm { min-height: 40px; padding: 8px 12px; font-size: 0.8125rem; }
@@ -994,6 +1017,14 @@ textarea.input {
 }
 
 @media (max-width: 600px) {
+  /* Address, language and remove on the first line; state and send under them */
+  .email-editor__list { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .email-editor__row { row-gap: 6px; }
+  .email-editor__row .email-editor__lang { grid-column: 2; grid-row: 1; }
+  .email-editor__row .email-editor__btn { grid-column: 3; grid-row: 1; }
+  .email-editor__state { grid-column: 1; grid-row: 2; justify-self: start; }
+  .email-editor__send { grid-column: 2 / -1; grid-row: 2; }
+
   .dropzone { padding: 26px 16px; }
   .dropzone-desktop { display: none; }
   .dropzone .btn { width: 100%; }

@@ -66,8 +66,17 @@
       </div>
       <div id="emailsRow" class="form-group mt-3 hidden">
         <label class="form-label" for="emails">Allowed emails</label>
-        <input id="emails" type="text" placeholder="guest@example.com, friend@example.com" class="input" autocomplete="off" />
-        <div class="form-hint">Comma-separated. Only these addresses can open the link.</div>
+        <div id="emailsEditor"></div>
+        <div class="form-hint">Add each address with + or Enter. Only these addresses can open the link.</div>
+        <div id="senderRow" class="mt-3 hidden">
+          <label class="form-label" for="senderName">Your name (optional)</label>
+          <input id="senderName" type="text" maxlength="60" class="input" autocomplete="name" />
+          <div class="form-hint">Guests see it in the email.</div>
+        </div>
+        <label id="sendEmailRow" class="check-row mt-3 hidden">
+          <input id="sendEmail" type="checkbox" checked />
+          <span>Send the link by email</span>
+        </label>
       </div>
       <label class="check-row mt-3">
         <input id="allowUrl" type="checkbox" />

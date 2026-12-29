@@ -31,6 +31,10 @@
     access_sync_failed: 'Could not update Cloudflare Access. Try again.',
     invalid_emails: 'Enter valid email addresses.',
     emails_required: 'Enter at least one email address.',
+    invalid_sender_name: 'The name can have up to 60 characters.',
+    invite_email_disabled: 'Sending email is not enabled on this server.',
+    invite_no_emails: 'This invite has no email addresses.',
+    invite_inactive: 'This invite is not active, so the link cannot be sent.',
   };
 
   function formatApiError(code, fallback) {

@@ -16,9 +16,27 @@
   var btnCopy = document.getElementById('btnCopy');
   var qrImg = document.getElementById('qrImg');
   var passwordInput = document.getElementById('password');
-  var emailsInput = document.getElementById('emails');
+  // Paths from lucide-static v1.96.0 (https://lucide.dev, ISC License, Copyright (c) 2026 Lucide Icons and Contributors)
+  var ICONS = {
+    plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    trash: '<path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+    send: '<path d="M10.03 15.76a3 3 0 0 0-1.8-1.8l-5.71-2.08a1 1 0 0 1 .1-1.8l17-7a1 1 0 0 1 1.3 1.3l-7 17a1 1 0 0 1-1.86-.04z"/><path d="M20.7 3.3 9.34 14.66"/>',
+    resend: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  };
+  // The email languages come from the server (one template file each); set when the config arrives
+  var LANGS = [];
+  var DEFAULT_LANG = 'en';
+  var emailsEditor = createEmailEditor([], null, 'emails');
+  document.getElementById('emailsEditor').appendChild(emailsEditor.el);
+  var sendEmailInput = document.getElementById('sendEmail');
+  var senderInput = document.getElementById('senderName');
+  // The last name used is offered again; it stays on this browser only
+  try { senderInput.value = localStorage.getItem('immich_drop_sender_name') || ''; } catch (e) {}
   var ACCESS_ENABLED = false;
-  var ACCESS_ERRORS = ['access_sync_failed', 'invalid_emails', 'emails_required'];
+  var EMAIL_ENABLED = false;
+  var ACCESS_ERRORS = ['access_sync_failed', 'invalid_emails', 'emails_required', 'invite_email_disabled', 'invite_no_emails', 'invite_inactive', 'invalid_sender_name'];
 
   function toast(text, kind) {
     if (window.__header && window.__header.showToast) {
@@ -109,6 +127,171 @@
     dlg.appendChild(panel);
     document.body.appendChild(dlg);
     closeBtn.focus();
+    return { close: close };
+  }
+
+  var EMAIL_RE = /^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$/;
+
+  function icon(name, size) {
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="'
+      + size + '" height="' + size + '" aria-hidden="true">' + ICONS[name] + '</svg>';
+  }
+
+  // Fill a language select with the server's languages and pick value (or the default)
+  function fillLang(sel, value) {
+    sel.textContent = '';
+    LANGS.forEach(function (l) {
+      var o = document.createElement('option');
+      o.value = l;
+      o.textContent = l.toUpperCase();
+      sel.appendChild(o);
+    });
+    sel.value = LANGS.indexOf(value) >= 0 ? value : DEFAULT_LANG;
+  }
+
+  function langSelect(value) {
+    var sel = document.createElement('select');
+    sel.className = 'input email-editor__lang';
+    sel.setAttribute('aria-label', 'Email language');
+    fillLang(sel, value);
+    return sel;
+  }
+
+  // The browser language when the server has it, else the server's default
+  function preferredLang() {
+    var l = (navigator.language || '').toLowerCase();
+    return LANGS.indexOf(l) >= 0 ? l : LANGS.indexOf(l.slice(0, 2)) >= 0 ? l.slice(0, 2) : DEFAULT_LANG;
+  }
+
+  // Address list: an input with "+" above one row per address; decorate(li, address) adds per-row extras.
+  // initial is [{email, lang}]; the language selects show only after showLang(true)
+  function createEmailEditor(initial, decorate, inputId) {
+    var items = (initial || []).map(function (g) { return { email: g.email, lang: g.lang }; });
+    var withLang = false;
+    var root = document.createElement('div');
+    root.className = 'email-editor';
+    var addRow = document.createElement('div');
+    addRow.className = 'email-editor__add';
+    var input = document.createElement('input');
+    input.type = 'email';
+    input.className = 'input';
+    input.autocomplete = 'off';
+    input.placeholder = 'guest@example.com';
+    input.setAttribute('inputmode', 'email');
+    input.setAttribute('aria-label', 'Email address to add');
+    if (inputId) input.id = inputId;
+    var addLang = langSelect('');
+    var plus = document.createElement('button');
+    plus.type = 'button';
+    plus.className = 'btn btn--icon email-editor__btn';
+    plus.innerHTML = icon('plus', 18);
+    plus.title = 'Add';
+    plus.setAttribute('aria-label', 'Add email address');
+    var msg = document.createElement('div');
+    msg.className = 'form-hint email-editor__msg';
+    msg.setAttribute('role', 'alert');
+    var list = document.createElement('ul');
+    list.className = 'email-editor__list';
+    addRow.appendChild(input);
+    addRow.appendChild(addLang);
+    addRow.appendChild(plus);
+    root.appendChild(addRow);
+    root.appendChild(msg);
+    root.appendChild(list);
+
+    function render() {
+      // The last choice is kept; the languages may have arrived since the editor was built
+      fillLang(addLang, addLang.value || preferredLang());
+      addLang.classList.toggle('hidden', !withLang);
+      list.textContent = '';
+      items.forEach(function (g) {
+        var li = document.createElement('li');
+        li.className = 'email-editor__row';
+        var addr = document.createElement('span');
+        addr.className = 'email-editor__addr';
+        addr.textContent = g.email;
+        addr.title = g.email;
+        li.appendChild(addr);
+        if (decorate) decorate(li, g.email);
+        if (withLang) {
+          var sel = langSelect(g.lang);
+          sel.onchange = function () { g.lang = sel.value; };
+          li.appendChild(sel);
+        }
+        var rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'btn btn--icon btn--danger email-editor__btn';
+        rm.innerHTML = icon('trash', 16);
+        rm.title = 'Remove';
+        rm.setAttribute('aria-label', 'Remove ' + g.email);
+        rm.onclick = function () {
+          items.splice(items.indexOf(g), 1);
+          msg.textContent = '';
+          render();
+          input.focus();
+        };
+        li.appendChild(rm);
+        list.appendChild(li);
+      });
+    }
+
+    function has(a) {
+      return items.some(function (g) { return g.email === a; });
+    }
+
+    // Adds every valid new address in the selected language; the others stay in the input with a message.
+    // True when all were added
+    function addText(text) {
+      var bad = [];
+      text.split(/[\s,;]+/).forEach(function (raw) {
+        var a = raw.trim().toLowerCase();
+        if (!a) return;
+        if (!EMAIL_RE.test(a)) bad.push({ a: a, why: 'is not a valid email address.' });
+        else if (has(a)) bad.push({ a: a, why: 'is already in the list.' });
+        else items.push({ email: a, lang: addLang.value });
+      });
+      input.value = bad.map(function (b) { return b.a; }).join(', ');
+      msg.textContent = bad.map(function (b) { return b.a + ' ' + b.why; }).join(' ');
+      render();
+      input.focus();
+      return bad.length === 0;
+    }
+
+    plus.onclick = function () { addText(input.value); };
+    input.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      if (input.value.trim()) addText(input.value);
+    });
+    input.addEventListener('input', function () { msg.textContent = ''; });
+    // An email input drops line breaks from pasted text, so take the text before it does
+    input.addEventListener('paste', function (e) {
+      var text = e.clipboardData ? e.clipboardData.getData('text') : '';
+      if (/[\s,;]/.test(text.trim())) {
+        e.preventDefault();
+        addText(text);
+      }
+    });
+    render();
+
+    return {
+      el: root,
+      render: render,
+      showLang: function (on) { withLang = on; render(); },
+      emails: function () { return items.map(function (g) { return g.email; }); },
+      // What the API takes: {email, lang} items when languages matter, plain addresses otherwise
+      payload: function () {
+        return items.map(function (g) { return withLang ? { email: g.email, lang: g.lang } : g.email; });
+      },
+      langOf: function (a) {
+        var g = items.filter(function (x) { return x.email === a; })[0];
+        return g ? g.lang : DEFAULT_LANG;
+      },
+      setMessage: function (text) { msg.textContent = text; },
+      // Adds what is typed but not yet added; false (with a message) when it cannot be
+      commit: function () { return input.value.trim() ? addText(input.value) : true; },
+      reset: function () { items = []; input.value = ''; msg.textContent = ''; render(); },
+    };
   }
 
   // --- Albums & Create Link ---
@@ -175,6 +358,19 @@
     }
   };
 
+  // The email part of the create result: all sent, some failed, or none sent
+  function createdToast(j, hasPassword) {
+    var failed = j.emailFailed;
+    if (!failed) return toast('Invite link created.', 'ok');
+    if (!failed.length) {
+      return toast('Invite link created and sent by email.' + (hasPassword ? ' The password is not in the email.' : ''), 'ok');
+    }
+    var all = emailsEditor.emails().length;
+    toast(failed.length >= all
+      ? 'Invite link created, but the email could not be sent. Copy the link.'
+      : 'Invite link created. Not sent to: ' + failed.join(', ') + '. Copy the link or use Edit.', 'warn');
+  }
+
   btnCreate.onclick = async function () {
     var albumId = null;
     var albumName = null;
@@ -194,7 +390,15 @@
     if (pw) payload.password = pw;
     var allowUrl = document.getElementById('allowUrl');
     if (allowUrl && allowUrl.checked) payload.allowUrlUploads = true;
-    if (ACCESS_ENABLED) payload.emails = emailsInput.value;
+    if (ACCESS_ENABLED) {
+      if (!emailsEditor.commit()) return;
+      payload.emails = emailsEditor.payload();
+      if (EMAIL_ENABLED && sendEmailInput.checked) payload.sendEmail = true;
+    }
+    if (EMAIL_ENABLED) {
+      payload.senderName = senderInput.value.trim();
+      try { localStorage.setItem('immich_drop_sender_name', payload.senderName); } catch (e) {}
+    }
 
     btnCreate.disabled = true;
     btnCreate.textContent = 'Creating...';
@@ -213,12 +417,12 @@
       linkOut.value = link;
       qrImg.src = '/api/qr?text=' + encodeURIComponent(link);
       result.classList.remove('hidden');
-      toast('Invite link created.', 'ok');
+      createdToast(j, !!pw);
       if (j && j.token) LAST_CREATED_TOKEN = j.token;
       await loadInvites();
       days.value = '';
       passwordInput.value = '';
-      emailsInput.value = '';
+      emailsEditor.reset();
       if (allowUrl) allowUrl.checked = false;
     } catch (err) {
       toast('Could not create invite link.', 'err');
@@ -244,7 +448,13 @@
 
   window.__header.getConfig().then(function (cfg) {
     ACCESS_ENABLED = !!(cfg && cfg.access_invites_enabled);
+    EMAIL_ENABLED = !!(cfg && cfg.invite_email_enabled);
+    LANGS = (cfg && cfg.invite_email_langs) || [];
+    DEFAULT_LANG = (cfg && cfg.invite_email_lang) || 'en';
+    emailsEditor.showLang(EMAIL_ENABLED);
     document.getElementById('emailsRow').classList.toggle('hidden', !ACCESS_ENABLED);
+    document.getElementById('sendEmailRow').classList.toggle('hidden', !EMAIL_ENABLED);
+    document.getElementById('senderRow').classList.toggle('hidden', !EMAIL_ENABLED);
     document.getElementById('thEmails').classList.toggle('hidden', !ACCESS_ENABLED);
     renderInvites();
   });
@@ -314,6 +524,227 @@
     return value.toFixed(value >= 10 || i === 0 ? 0 : 1) + ' ' + units[i];
   }
 
+  function formGroup(labelText, input, id, forId) {
+    var g = document.createElement('div');
+    g.className = 'form-group';
+    var l = document.createElement('label');
+    l.className = 'form-label';
+    l.htmlFor = forId || id;
+    l.textContent = labelText;
+    input.id = id;
+    g.appendChild(l);
+    g.appendChild(input);
+    return g;
+  }
+
+  function dayOf(row) {
+    return row.expiresAt ? new Date(row.expiresAt).toISOString().slice(0, 10) : '';
+  }
+
+  // One modal for everything a row can change; Save sends one PATCH with the changed fields only
+  function openEdit(row, token) {
+    var base = { name: (row.name || '').trim(), day: dayOf(row), url: !!row.allowUrlUploads, sender: row.senderName || '' };
+    var saved = {};
+    // What the server holds per address: {lang, sent}
+    function setSaved(guests) {
+      row.guests = guests;
+      saved = {};
+      guests.forEach(function (g) { saved[g.email] = { lang: g.lang, sent: g.sent }; });
+    }
+    setSaved(row.guests || []);
+    var editor = null;
+    var handle;
+    var body = document.createElement('div');
+
+    var nameIn = document.createElement('input');
+    nameIn.type = 'text';
+    nameIn.className = 'input';
+    nameIn.value = row.name || '';
+    var dayIn = document.createElement('input');
+    dayIn.type = 'date';
+    dayIn.className = 'input';
+    dayIn.value = base.day;
+    var urlLabel = document.createElement('label');
+    urlLabel.className = 'check-row mb-3';
+    var urlIn = document.createElement('input');
+    urlIn.type = 'checkbox';
+    urlIn.checked = base.url;
+    var urlText = document.createElement('span');
+    urlText.textContent = 'Allow URL uploads';
+    urlLabel.appendChild(urlIn);
+    urlLabel.appendChild(urlText);
+    body.appendChild(formGroup('Name', nameIn, 'editName'));
+    body.appendChild(formGroup('Expires', dayIn, 'editExpires'));
+    body.appendChild(urlLabel);
+    var senderIn = null;
+    if (EMAIL_ENABLED) {
+      senderIn = document.createElement('input');
+      senderIn.type = 'text';
+      senderIn.maxLength = 60;
+      senderIn.className = 'input';
+      senderIn.value = base.sender;
+      var senderGroup = formGroup('Your name (optional)', senderIn, 'editSender');
+      var senderHint = document.createElement('div');
+      senderHint.className = 'form-hint';
+      senderHint.textContent = 'Guests see it in the email.';
+      senderGroup.appendChild(senderHint);
+      body.appendChild(senderGroup);
+    }
+
+    var sendNew = null;
+    if (ACCESS_ENABLED) {
+      var sendOne = async function (address, button) {
+        button.disabled = true;
+        try {
+          var r = await fetch('/api/invite/' + token + '/email', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ emails: [{ email: address, lang: editor.langOf(address) }] }),
+          });
+          var j = await r.json().catch(function () { return {}; });
+          if (!r.ok) {
+            toast(ACCESS_ERRORS.indexOf(j.error) >= 0 ? window.__header.formatApiError(j.error) : 'Could not send the email.', 'err');
+          } else {
+            setSaved(j.guests || row.guests);
+            toast(j.emailFailed.length ? 'Could not send to ' + address + '.' : 'Link sent to ' + address + '.', j.emailFailed.length ? 'err' : 'ok');
+          }
+        } catch (e) {
+          toast('Could not send the email.', 'err');
+        }
+        editor.render();
+        renderInvites();
+      };
+      // Only saved addresses can be sent to; the state comes from the server
+      var decorate = !EMAIL_ENABLED ? null : function (li, address) {
+        if (!saved[address]) return;
+        var isSent = saved[address].sent;
+        var badge = document.createElement('span');
+        badge.className = 'email-editor__state badge ' + (isSent ? 'badge--green' : 'badge--amber');
+        badge.innerHTML = icon(isSent ? 'check' : 'clock', 12) + (isSent ? 'Sent' : 'Not sent');
+        var send = document.createElement('button');
+        send.type = 'button';
+        send.className = 'btn btn--sm email-editor__send';
+        send.innerHTML = icon(isSent ? 'resend' : 'send', 14) + (isSent ? 'Send again' : 'Send');
+        send.setAttribute('aria-label', send.textContent + ' to ' + address);
+        send.onclick = function () { sendOne(address, send); };
+        li.appendChild(badge);
+        li.appendChild(send);
+      };
+      editor = createEmailEditor(row.guests, decorate, 'editEmails');
+      editor.showLang(EMAIL_ENABLED);
+      body.appendChild(formGroup('Allowed emails', editor.el, 'editEmailsGroup', 'editEmails'));
+      if (EMAIL_ENABLED) {
+        sendNew = document.createElement('input');
+        sendNew.type = 'checkbox';
+        sendNew.checked = true;
+        var sendLabel = document.createElement('label');
+        sendLabel.className = 'check-row';
+        var sendText = document.createElement('span');
+        sendText.textContent = 'Send the link to new addresses';
+        sendLabel.appendChild(sendNew);
+        sendLabel.appendChild(sendText);
+        body.appendChild(sendLabel);
+      }
+    }
+
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn';
+    cancel.textContent = 'Cancel';
+    cancel.onclick = function () { handle.close(); };
+    var save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'btn btn--primary';
+    save.textContent = 'Save';
+    var footer = document.createElement('div');
+    footer.className = 'form-actions form-actions--end mt-3';
+    footer.appendChild(cancel);
+    footer.appendChild(save);
+    body.appendChild(footer);
+
+    save.onclick = async function () {
+      if (editor && !editor.commit()) return;
+      var payload = {};
+      var name = nameIn.value.trim();
+      if (name !== base.name) payload.name = name;
+      // The date means the end of that day, as it always did; untouched, the stored time stays
+      if (dayIn.value !== base.day) {
+        if (dayIn.value) {
+          var dt = new Date(dayIn.value);
+          dt.setHours(23, 59, 59, 999);
+          payload.expiresAt = dt.toISOString().slice(0, 19);
+        } else {
+          payload.expiresAt = null;
+        }
+      }
+      if (urlIn.checked !== base.url) payload.allowUrlUploads = urlIn.checked;
+      if (senderIn && senderIn.value.trim() !== base.sender) payload.senderName = senderIn.value.trim();
+      var emails = editor ? editor.emails() : [];
+      if (editor && !emails.length) {
+        editor.setMessage('Keep at least one address.');
+        return;
+      }
+      var before = Object.keys(saved);
+      var added = emails.filter(function (a) { return !saved[a]; });
+      var langChanged = emails.some(function (a) { return saved[a] && saved[a].lang !== editor.langOf(a); });
+      if (editor && (added.length || emails.length !== before.length || langChanged)) payload.emails = editor.payload();
+      if (!Object.keys(payload).length) {
+        handle.close();
+        return;
+      }
+      save.disabled = true;
+      try {
+        var r = await fetch('/api/invite/' + token, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        var j = await r.json().catch(function () { return {}; });
+        if (!r.ok) {
+          toast(ACCESS_ERRORS.indexOf(j.error) >= 0 ? window.__header.formatApiError(j.error) : 'Could not update link.', 'err');
+          return;
+        }
+        notify(j, 'Link updated.');
+        base = { name: name, day: dayIn.value, url: urlIn.checked, sender: senderIn ? senderIn.value.trim() : base.sender };
+        row.senderName = base.sender;
+        if (payload.emails) {
+          setSaved(emails.map(function (a) {
+            return { email: a, lang: editor.langOf(a), sent: !!(saved[a] && saved[a].sent) };
+          }));
+        }
+        var failed = [];
+        if (sendNew && sendNew.checked && added.length) {
+          var rs = await fetch('/api/invite/' + token + '/email', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ emails: added }),
+          });
+          var js = await rs.json().catch(function () { return {}; });
+          failed = rs.ok ? js.emailFailed : added;
+          if (rs.ok) setSaved(js.guests || row.guests);
+        }
+        await loadInvites();
+        if (failed.length) {
+          editor.render();
+          toast('Saved. Not sent to: ' + failed.join(', ') + '. Use Send to try again.', 'warn');
+          return;
+        }
+        handle.close();
+      } catch (e) {
+        toast('Could not update link.', 'err');
+      } finally {
+        save.disabled = false;
+      }
+    };
+
+    // The list is redrawn under the modal, so focus goes back to the new Edit button
+    var trigger = { focus: function () {
+      var b = invitesTBody.querySelector('.btnEdit[data-token="' + token + '"]');
+      if (b) b.focus();
+    } };
+    handle = openModal('Edit link', body, false, trigger);
+  }
+
   function renderInvites() {
     if (!INVITES.length) {
       var emptyMsg = (searchQ.value || '').trim() ? 'No matching links.' : 'No invite links yet.';
@@ -330,63 +761,31 @@
       var uses = row.maxUses < 0 ? String(row.used || 0) + ' / Unlimited' : (row.used || 0) + ' / ' + row.maxUses;
       var url = row.absoluteUrl;
       var nameEsc = escAttr(row.name);
-      var expVal = row.expiresAt ? new Date(row.expiresAt).toISOString().slice(0, 10) : '';
+      var expVal = dayOf(row);
+      var emails = (row.guests || []).map(function (g) { return g.email; });
+      var unsent = (row.guests || []).filter(function (g) { return !g.sent; }).length;
       var expTitle = row.expiresAt ? new Date(row.expiresAt).toLocaleString() : 'Never expires';
       rows +=
         '<tr data-token="' + escAttr(row.token) + '">'
         + '<td class="td-checkbox"><input class="chkRow" type="checkbox" data-token="' + escAttr(row.token) + '" aria-label="Select ' + nameEsc + '"/></td>'
-        + '<td class="td-name" data-label="Name"><input class="inName input input--compact" data-token="' + escAttr(row.token) + '" value="' + nameEsc + '" title="' + nameEsc + '" aria-label="Link name"/></td>'
+        + '<td class="td-name" data-label="Name" title="' + nameEsc + '">' + nameEsc + '</td>'
         + '<td data-label="Status">' + status + '</td>'
         + '<td data-label="Uses" style="white-space:nowrap;">' + escAttr(uses) + '</td>'
-        + '<td data-label="Expires"><input class="inExpires input input--compact input--date" type="date" data-token="' + escAttr(row.token) + '" value="' + escAttr(expVal) + '" title="' + escAttr(expTitle) + '" aria-label="Expiry date"/></td>'
+        + '<td data-label="Expires" title="' + escAttr(expTitle) + '">' + escAttr(expVal || 'Never') + '</td>'
         + '<td data-label="Album">' + escAttr(row.albumName || 'None') + '</td>'
-        + (ACCESS_ENABLED ? '<td data-label="Emails"><input class="inEmails input input--compact" data-token="' + escAttr(row.token) + '" value="' + escAttr((row.emails || []).join(', ')) + '" title="' + escAttr((row.emails || []).join(', ')) + '" aria-label="Allowed emails"/></td>' : '')
-        + '<td data-label="URLs"><input class="chkUrl" type="checkbox" data-token="' + escAttr(row.token) + '"' + (row.allowUrlUploads ? ' checked' : '') + ' aria-label="Allow URL uploads"/></td>'
+        + (ACCESS_ENABLED ? '<td class="td-name" data-label="Emails" title="' + escAttr(emails.join(', ')) + '">' + escAttr(emails.length === 1 ? emails[0] : emails.length + ' addresses')
+          + (EMAIL_ENABLED && unsent ? ' <span class="badge badge--amber">' + unsent + ' not sent</span>' : '') + '</td>' : '')
+        + '<td data-label="URLs">' + (row.allowUrlUploads ? '<span class="badge badge--green">Yes</span>' : '<span class="badge">No</span>') + '</td>'
         + '<td class="td-actions">'
         + '<div class="row-actions">'
         + '<button type="button" class="btnDetails btn btn--sm btn--icon has-tooltip" data-token="' + escAttr(row.token) + '" aria-label="Uploads"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg><span class="btn-label">Uploads</span><span class="tooltip">Uploads</span></button>'
         + '<button type="button" class="btnQR btn btn--sm btn--icon has-tooltip" data-url="' + escAttr(url) + '" aria-label="QR code"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width="16" height="16" aria-hidden="true"><path d="M3 3h8v8H3V3zm2 2v4h4V5H5zm8-2h8v8h-8V3zm2 2v4h4V5h-4zM3 13h8v8H3v-8zm2 2v4h4v-4H5zm12 0h-2v2h2v2h-4v2h6v-6h-2v0zm-4-2h2v2h-2v-2zm6-2h2v2h-2v-2z"/></svg><span class="btn-label">QR</span><span class="tooltip">QR code</span></button>'
         + '<a class="btn btn--sm btn--icon has-tooltip" target="_blank" rel="noopener" href="' + escAttr(url) + '" aria-label="Open link"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width="16" height="16" aria-hidden="true"><path d="M14 3h7v7h-2V6.414l-9.293 9.293-1.414-1.414L17.586 5H14V3z"/><path d="M5 5h6v2H7v10h10v-4h2v6H5V5z"/></svg><span class="btn-label">Open</span><span class="tooltip">Open</span></a>'
         + '<button type="button" class="btnCopyLink btn btn--sm btn--icon has-tooltip" data-url="' + escAttr(url) + '" aria-label="Copy link"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width="16" height="16" aria-hidden="true"><path d="M16 1H4a2 2 0 0 0-2 2v12h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14h13a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg><span class="btn-label">Copy</span><span class="tooltip">Copy</span></button>'
-        + '<button type="button" class="btnSave btn btn--sm btn--icon has-tooltip" data-token="' + escAttr(row.token) + '" aria-label="Save changes" disabled><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width="16" height="16" aria-hidden="true"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg><span class="btn-label">Save</span><span class="tooltip">Save</span></button>'
+        + '<button type="button" class="btnEdit btn btn--sm btn--icon has-tooltip" data-token="' + escAttr(row.token) + '" aria-label="Edit"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width="16" height="16" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg><span class="btn-label">Edit</span><span class="tooltip">Edit</span></button>'
         + '</div></td></tr>';
     }
     invitesTBody.innerHTML = rows;
-
-    function updateSaveState(token) {
-      var inName = invitesTBody.querySelector('.inName[data-token="' + token + '"]');
-      var inExp = invitesTBody.querySelector('.inExpires[data-token="' + token + '"]');
-      var btn = invitesTBody.querySelector('.btnSave[data-token="' + token + '"]');
-      var chkUrl = invitesTBody.querySelector('.chkUrl[data-token="' + token + '"]');
-      var inEmails = invitesTBody.querySelector('.inEmails[data-token="' + token + '"]');
-      if (!inName || !inExp || !chkUrl || !btn) return;
-      var changed =
-        (inEmails ? inEmails.value.trim() !== inEmails.getAttribute('data-original') : false) ||
-        (inName.value || '').trim() !== (inName.getAttribute('data-original') || '') ||
-        (inExp.value || '') !== (inExp.getAttribute('data-original') || '') ||
-        chkUrl.checked !== chkUrl.defaultChecked;
-      btn.disabled = !changed;
-      btn.classList.toggle('btn-save--dirty', changed);
-    }
-
-    INVITES.forEach(function (row) {
-      var token = row.token;
-      var inName = invitesTBody.querySelector('.inName[data-token="' + token + '"]');
-      var inExp = invitesTBody.querySelector('.inExpires[data-token="' + token + '"]');
-      if (inName) inName.setAttribute('data-original', (row.name || '').trim());
-      var dStr = row.expiresAt ? new Date(row.expiresAt).toISOString().slice(0, 10) : '';
-      if (inExp) inExp.setAttribute('data-original', dStr);
-      var inEmails = invitesTBody.querySelector('.inEmails[data-token="' + token + '"]');
-      if (inEmails) {
-        inEmails.setAttribute('data-original', (row.emails || []).join(', '));
-        inEmails.addEventListener('input', function () { updateSaveState(token); });
-      }
-      if (inName) inName.addEventListener('input', function () { updateSaveState(token); });
-      if (inExp) inExp.addEventListener('change', function () { updateSaveState(token); });
-      var chkUrl = invitesTBody.querySelector('.chkUrl[data-token="' + token + '"]');
-      if (chkUrl) chkUrl.addEventListener('change', function () { updateSaveState(token); });
-      updateSaveState(token);
-    });
 
     invitesTBody.querySelectorAll('.chkRow').forEach(function (chk) {
       chk.addEventListener('change', function () {
@@ -397,41 +796,11 @@
       });
     });
 
-    invitesTBody.querySelectorAll('.btnSave').forEach(function (btn) {
-      btn.onclick = async function () {
+    invitesTBody.querySelectorAll('.btnEdit').forEach(function (btn) {
+      btn.onclick = function () {
         var token = btn.getAttribute('data-token');
-        if (btn.disabled) return;
-        var name = invitesTBody.querySelector('.inName[data-token="' + token + '"]').value.trim();
-        var expVal = invitesTBody.querySelector('.inExpires[data-token="' + token + '"]').value;
-        var payload = { name: name, allowUrlUploads: invitesTBody.querySelector('.chkUrl[data-token="' + token + '"]').checked };
-        var inEmails = invitesTBody.querySelector('.inEmails[data-token="' + token + '"]');
-        if (inEmails) payload.emails = inEmails.value;
-        if (expVal) {
-          var dt = new Date(expVal);
-          dt.setHours(23, 59, 59, 999);
-          payload.expiresAt = dt.toISOString().slice(0, 19);
-        } else {
-          payload.expiresAt = null;
-        }
-        btn.disabled = true;
-        try {
-          var r = await fetch('/api/invite/' + token, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify(payload),
-          });
-          var j = await r.json().catch(function () { return {}; });
-          if (!r.ok) {
-            toast(ACCESS_ERRORS.indexOf(j.error) >= 0 ? window.__header.formatApiError(j.error) : 'Could not update link.', 'err');
-            updateSaveState(token);
-            return;
-          }
-          notify(j, 'Link updated.');
-          await loadInvites();
-        } catch (e) {
-          toast('Could not update link.', 'err');
-          updateSaveState(token);
-        }
+        var row = INVITES.filter(function (r) { return r.token === token; })[0];
+        if (row) openEdit(row, token);
       };
     });
 
