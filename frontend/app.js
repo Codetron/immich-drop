@@ -529,6 +529,9 @@ if (dz) {
 
 const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
 let suppressClicksUntil = 0;
+const touchHint = document.getElementById('touchHint');
+// The phone copies the photos before the page gets them, and only it can show that progress
+if (touchHint) touchHint.classList.toggle('hidden', !isTouch);
 
 if (fi) {
   fi.removeAttribute('capture');
