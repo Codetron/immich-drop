@@ -99,6 +99,7 @@ Image notes:
 - Base `python:3.15-alpine`, with static `ffmpeg`/`ffprobe` from `mwader/static-ffmpeg:7.1`. pip is removed after install and there is no compiler in the image.
 - `HEALTHCHECK` calls `http://127.0.0.1:$PORT/api/config`, because `/` redirects to `/login` when the public page is off.
 - The image creates `appuser` (uid/gid 1000) and chowns `/data`, but starts as root by default. Add `user: "1000:1000"` to the service to switch. A bind-mounted `/data` must be writable by uid 1000; named volumes inherit ownership from the image.
+- This fork publishes an arm64 image, `ghcr.io/codetron/immich-drop:<version>-codetron.<n>` (no `latest`). CI tests and smoke-tests it first. To release, push a tag such as `v1.11.0-codetron.1`.
 
 ---
 

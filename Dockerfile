@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1.7
-FROM python:3.15-alpine
+FROM mwader/static-ffmpeg:7.1@sha256:a8090df5f5608daef387e1b2e93b98aaacb4d92153ad904e7d715c725724fca4 AS ffmpeg
+
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 
 WORKDIR /immich_drop
 
@@ -11,8 +13,8 @@ RUN apk upgrade --no-cache
 
 # Static ffmpeg binary -- avoids the distro ffmpeg package and its dependency
 # tree. yt-dlp only uses the ffmpeg/ffprobe binaries.
-COPY --from=mwader/static-ffmpeg:7.1 /ffmpeg /usr/local/bin/ffmpeg
-COPY --from=mwader/static-ffmpeg:7.1 /ffprobe /usr/local/bin/ffprobe
+COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
+COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe
 
 # Install Python deps
 COPY requirements.txt /immich_drop/requirements.txt

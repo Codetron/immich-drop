@@ -1,0 +1,40 @@
+# On a tag like v1.11.0-codetron.1: same checks as ci.yml, then the tested image
+# is pushed to GHCR as 1.11.0-codetron.1. No latest. Only this workflow gets
+# packages: write.
+name: Release
+
+on:
+  push:
+    tags: ["v*-codetron.*"]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      IMAGE: ghcr.io/codetron/immich-drop
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - run: ci/check.sh "$IMAGE:${TAG#v}"
+      - name: Push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:${TAG#v}"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:${TAG#v}")
+          echo "Pushed \`$digest\`" >> "$GITHUB_STEP_SUMMARY"

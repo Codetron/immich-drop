@@ -28,6 +28,8 @@ screenshot.png
 *.env
 agent.md
 docs/
+tests/
+ci/
 CHANGELOG.md
 CLAUDE.md
 AGENTS.md

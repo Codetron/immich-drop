@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 - `MAX_UPLOAD_SIZE_MB` (default `0`, no limit). Larger files get 413 `file_too_large` on every upload route, at `chunk/init` from the declared size, and on the real total while chunks arrive.
 - `POST /api/upload/chunk` rejects a `chunk_index` outside `0 <= index < total_chunks` with 400 `invalid_chunk`.
+- GitHub Actions for this fork: tests, an arm64 image build and a smoke test on every pull request and push to `master`. A tag like `v1.11.0-codetron.1` publishes the tested image to `ghcr.io/codetron/immich-drop`. Renovate keeps the actions and Dockerfile base images pinned by digest.
 
 ### Changed
 - BREAKING for API callers: `SOCIAL_MEDIA_UPLOADS_ENABLED=false` now also disables `POST /api/upload/url` and `/upload/urls` (403 `url_uploads_disabled`). Before, it only hid the UI.
