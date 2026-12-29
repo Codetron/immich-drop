@@ -144,7 +144,7 @@ async def upload_to_immich(
     return UploadResult(
         filename=filename,
         status="error",
-        error=f"Immich returned {outcome.status_code}: {outcome.error}" if outcome.status_code else (outcome.error or "upload failed"),
+        error=(outcome.error or "upload failed") if outcome.status_code in (0, 415) else f"Immich returned {outcome.status_code}: {outcome.error}",
     )
 
 

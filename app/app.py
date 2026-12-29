@@ -826,7 +826,7 @@ async def process_upload(
             return JSONResponse({"error": "upload failed"}, status_code=500)
         msg = outcome.error or "upload failed"
         await send_progress(session_id, item_id, "error", 100, msg)
-        return JSONResponse({"error": msg}, status_code=400)
+        return JSONResponse({"error": msg}, status_code=415 if outcome.status_code == 415 else 400)
 
     asset_id = outcome.asset_id
     status = outcome.status or "created"

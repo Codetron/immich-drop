@@ -140,6 +140,8 @@ All variables are read once at startup. Restart the container after changing any
 | `CHUNK_DIR` | `/data/chunks` | Chunk staging directory. Abandoned chunk dirs are swept after 6 hours. |
 | `MAX_UPLOAD_SIZE_MB` | `0` | Largest accepted file in MB, `0` for no limit. Larger files get 413 `file_too_large` on every upload route, at `chunk/init` from the declared size, and while chunks arrive. |
 
+Only photos and videos are forwarded to Immich. The file content is checked by its magic bytes, not its name, so an `.exe` renamed `.jpg` is refused with 415 `Unsupported file type` (the extension API reports it as a failed result) and an iPhone HEIC named `.jpg` is still accepted. Accepted: JPEG, PNG, GIF, WebP, BMP, TIFF and TIFF-based RAW, HEIC/HEIF/AVIF, CR3, RAF, RW2, ORF, JPEG XL, JPEG 2000, MP4/MOV/M4V/3GP, MKV/WebM, AVI, MPEG-PS/TS/M2TS, WMV and FLV.
+
 ### URL downloads
 
 | Variable | Default | Meaning |

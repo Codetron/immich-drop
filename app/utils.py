@@ -8,6 +8,28 @@ from typing import BinaryIO
 
 _BLOCK = 1024 * 1024  # 1 MiB
 
+# ISO/QuickTime box types at offset 4: MP4/MOV/M4V/3GP, HEIC/HEIF/AVIF, CR3, and QuickTime without ftyp
+_BOX_TYPES = (b'ftyp', b'moov', b'mdat', b'wide', b'free', b'skip')
+
+# (offset, magic) of photo and video containers that detect_file_type does not know
+_MEDIA_SIGNATURES = (
+    (0, b'\x1a\x45\xdf\xa3'),  # Matroska/WebM
+    (0, b'\xff\x0a'),  # JPEG XL codestream
+    (0, b'\x00\x00\x00\x0cJXL \r\n\x87\n'),  # JPEG XL container
+    (0, b'\x00\x00\x00\x0cjP  \r\n\x87\n'),  # JPEG 2000
+    (0, b'\x00\x00\x01\xba'),  # MPEG-PS
+    (0, bytes.fromhex('3026b2758e66cf11a6d900aa0062ce6c')),  # WMV/ASF
+    (0, b'FLV\x01'),
+    (0, b'FUJIFILMCCD-RAW '),  # RAF
+    (0, b'IIU\x00'),  # RW2
+    (0, b'IIRO'), (0, b'IIRS'), (0, b'MMOR'),  # ORF
+)
+
+
+def _has_control_byte(box_size: bytes) -> bool:
+    """True when a box size holds a control byte other than tab/LF/CR, which text never has."""
+    return any(c < 32 and c not in (9, 10, 13) for c in box_size)
+
 
 def file_size(file: BinaryIO) -> int:
     """Return the size of a seekable binary file."""
@@ -48,7 +70,7 @@ def detect_file_type(data: bytes) -> tuple[str, str]:
         return '.webp', 'image/webp'
 
     # HEIC/HEIF/AVIF: ftyp box with brand
-    if data[4:8] == b'ftyp':
+    if data[4:8] == b'ftyp' and _has_control_byte(data[:4]):
         brand = data[8:12]
         if brand in (b'heic', b'heix', b'hevc', b'hevx', b'mif1'):
             return '.heic', 'image/heic'
@@ -60,8 +82,8 @@ def detect_file_type(data: bytes) -> tuple[str, str]:
         if brand == b'qt  ':
             return '.mov', 'video/quicktime'
 
-    # BMP: BM
-    if data[:2] == b'BM':
+    # BMP: BM, with the reserved header bytes zero (a bare "BM" also starts plain text)
+    if data[:2] == b'BM' and not any(data[6:10]):
         return '.bmp', 'image/bmp'
 
     # TIFF: II or MM
@@ -69,3 +91,17 @@ def detect_file_type(data: bytes) -> tuple[str, str]:
         return '.tiff', 'image/tiff'
 
     return None, None
+
+
+def is_media(head: bytes) -> bool:
+    """True when the first bytes of a file look like a photo or video, whatever its name."""
+    if detect_file_type(head)[0]:
+        return True
+    if _has_control_byte(head[:4]) and head[4:8] in _BOX_TYPES:
+        return True
+    if any(head[o:o + len(m)] == m for o, m in _MEDIA_SIGNATURES):
+        return True
+    if head[:4] == b'RIFF':  # AVI, but not WAV
+        return head[8:12] == b'AVI '
+    # MPEG-TS (188-byte packets) and M2TS (4-byte timestamp + packet): two sync bytes 0x47 apart
+    return any(head[o:o + step + 1:step] == b'GG' for o, step in ((0, 188), (4, 192)))

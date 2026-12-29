@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - BREAKING for API callers: `SOCIAL_MEDIA_UPLOADS_ENABLED=false` now also disables `POST /api/upload/url` and `/upload/urls` (403 `url_uploads_disabled`). Before, it only hid the UI.
+- Only photos and videos are forwarded to Immich. Content is checked by magic bytes before the upload, so a file that is not an image or video (SVG, HTML, PDF, ZIP, executable, text, WAV) is refused with 415 `Unsupported file type`, whatever its name. Immich only checks the extension. BREAKING for callers that upload other file types or raw formats outside the supported list (README, Uploads).
+- `detect_file_type` no longer reports a BMP for plain text that starts with `BM`.
 
 ### Fixed
 - Uploads held the whole file in memory (several copies for chunked ones). Chunks are now written to disk as they arrive and joined on disk. Hashing, EXIF reads and the forward to Immich read the file in 1 MiB blocks off the event loop.

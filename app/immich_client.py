@@ -20,11 +20,12 @@ from typing import BinaryIO, Callable, Dict, List, Optional
 
 import httpx
 
-from .utils import file_size
+from .utils import file_size, is_media
 
 logger = logging.getLogger("immich_drop.immich_client")
 
 _UPLOAD_CHUNK = 1024 * 1024  # 1 MiB
+_TYPE_PROBE = 512  # enough for the MPEG-TS sync bytes
 
 
 def to_immich_iso(dt: Optional[datetime]) -> str:
@@ -107,7 +108,12 @@ async def upload_asset(
     """POST /assets with a multipart body streamed from file in 1 MiB blocks.
 
     progress is called with 0-100 whenever the sent percentage changes.
+    Files that are not a photo or video are refused with 415 without calling
+    Immich, which only checks the file name extension.
     """
+    file.seek(0)
+    if not is_media(await asyncio.to_thread(file.read, _TYPE_PROBE)):
+        return UploadOutcome(ok=False, status_code=415, error="Unsupported file type")
     fields = {
         "fileCreatedAt": to_immich_iso(created_at),
         "fileModifiedAt": to_immich_iso(modified_at or created_at),
