@@ -270,8 +270,8 @@ async def get_shared_link(
     """GET /shared-links/me using the share key, plus one caller's unlock token.
 
     Returns (data, status_code). Immich responds 401 when the link is
-    password-protected and no valid unlock token was supplied, and
-    404/403 when the key does not resolve to any shared link.
+    password-protected and no valid unlock token was supplied. A key that
+    does not resolve to any shared link gives 404.
 
     share_token belongs to a single visitor and is passed explicitly rather
     than left in the shared client's cookie jar, which would apply it to every
@@ -290,6 +290,9 @@ async def get_shared_link(
             return r.json(), 200
         except Exception:
             return None, 502
+    # Immich also answers 401 to a key that does not exist; only its message tells the two apart
+    if r.status_code == 401 and "Invalid share key" in r.text:
+        return None, 404
     return None, r.status_code
 
 

@@ -26,6 +26,7 @@ All notable changes to this project will be documented in this file.
 - `detect_file_type` no longer reports a BMP for plain text that starts with `BM`.
 
 ### Fixed
+- A link that does not exist, such as the one of a deleted invite, asked for a password. It now says that the link was not found.
 - The invite list in the admin menu built its links (copy, QR code, open) from the address of the open page. They now use `PUBLIC_BASE_URL`, like the link shown when the invite is created. `GET /api/invites` returns it as `absoluteUrl`.
 - Choosing hundreds of photos froze the upload page: the whole list was drawn again for every photo and every progress update. It is now drawn once, and an update touches only its own row.
 - Uploads held the whole file in memory (several copies for chunked ones). Chunks are now written to disk as they arrive and joined on disk. Hashing, EXIF reads and the forward to Immich read the file in 1 MiB blocks off the event loop.
