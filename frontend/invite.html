@@ -164,9 +164,11 @@
         const token = parts[1];
         const r = await fetch('/api/invite/' + token);
         if (!r.ok) {
-          statusBadge.textContent = 'Invalid';
+          const code = (await r.json().catch(() => ({}))).error;
+          const restricted = /^access_/.test(code);
+          statusBadge.textContent = restricted ? 'Restricted' : 'Invalid';
           statusBadge.className = 'badge badge--red';
-          inactiveBanner.textContent = 'This invite link was not found.';
+          inactiveBanner.textContent = restricted ? window.__header.formatApiError(code) : 'This invite link was not found.';
           inactiveBanner.classList.remove('hidden');
           setDropzoneLocked(true);
           return;

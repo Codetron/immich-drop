@@ -26,6 +26,11 @@
     invalid_invite: 'This invite link is not valid.',
     invite_url_uploads_disabled: 'This invite does not allow URL uploads.',
     chunked_uploads_disabled: 'Chunked uploads are disabled on this server.',
+    access_required: 'Verify your email address to use this invite.',
+    access_email_mismatch: 'This invite is not for the email address you signed in with.',
+    access_sync_failed: 'Could not update Cloudflare Access. Try again.',
+    invalid_emails: 'Enter valid email addresses.',
+    emails_required: 'Enter at least one email address.',
   };
 
   function formatApiError(code, fallback) {

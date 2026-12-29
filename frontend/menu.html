@@ -67,6 +67,11 @@
           <div class="form-hint">Required before upload.</div>
         </div>
       </div>
+      <div id="emailsRow" class="form-group mt-3 hidden">
+        <label class="form-label" for="emails">Allowed emails</label>
+        <input id="emails" type="text" placeholder="guest@example.com, friend@example.com" class="input" autocomplete="off" />
+        <div class="form-hint">Comma-separated. Only these addresses can open the link.</div>
+      </div>
       <label class="check-row mt-3">
         <input id="allowUrl" type="checkbox" />
         <span>Allow URL uploads<span class="form-hint">Guests can submit links. Downloads use your saved platform cookies.</span></span>
@@ -111,6 +116,7 @@
               <th>Uses</th>
               <th>Expires</th>
               <th>Album</th>
+              <th id="thEmails" class="hidden">Emails</th>
               <th>URLs</th>
               <th>Actions</th>
             </tr>

@@ -16,6 +16,9 @@
   var btnCopy = document.getElementById('btnCopy');
   var qrImg = document.getElementById('qrImg');
   var passwordInput = document.getElementById('password');
+  var emailsInput = document.getElementById('emails');
+  var ACCESS_ENABLED = false;
+  var ACCESS_ERRORS = ['access_sync_failed', 'invalid_emails', 'emails_required'];
 
   function toast(text, kind) {
     if (window.__header && window.__header.showToast) {
@@ -191,6 +194,7 @@
     if (pw) payload.password = pw;
     var allowUrl = document.getElementById('allowUrl');
     if (allowUrl && allowUrl.checked) payload.allowUrlUploads = true;
+    if (ACCESS_ENABLED) payload.emails = emailsInput.value;
 
     btnCreate.disabled = true;
     btnCreate.textContent = 'Creating...';
@@ -202,7 +206,7 @@
       });
       var j = await r.json().catch(function () { return {}; });
       if (!r.ok) {
-        toast('Could not create invite link.', 'err');
+        toast(ACCESS_ERRORS.indexOf(j.error) >= 0 ? window.__header.formatApiError(j.error) : 'Could not create invite link.', 'err');
         return;
       }
       var link = j.absoluteUrl || location.origin + j.url;
@@ -214,6 +218,7 @@
       await loadInvites();
       days.value = '';
       passwordInput.value = '';
+      emailsInput.value = '';
       if (allowUrl) allowUrl.checked = false;
     } catch (err) {
       toast('Could not create invite link.', 'err');
@@ -237,6 +242,13 @@
 
   loadAlbums();
 
+  window.__header.getConfig().then(function (cfg) {
+    ACCESS_ENABLED = !!(cfg && cfg.access_invites_enabled);
+    document.getElementById('emailsRow').classList.toggle('hidden', !ACCESS_ENABLED);
+    document.getElementById('thEmails').classList.toggle('hidden', !ACCESS_ENABLED);
+    renderInvites();
+  });
+
   // --- Manage Links ---
   var searchQ = document.getElementById('searchQ');
   var sortSel = document.getElementById('sortSel');
@@ -248,6 +260,12 @@
   var btnDeleteSel = document.getElementById('btnDeleteSel');
   var INVITES = [];
   var LAST_CREATED_TOKEN = null;
+
+  // Cloudflare is out of sync after a change that was saved anyway; the server retries
+  function notify(j, text) {
+    var behind = j && j.accessSynced === false;
+    toast(behind ? 'Saved. Cloudflare Access will update shortly.' : text, behind ? 'warn' : 'ok');
+  }
 
   function updateBulkButtons() {
     var count = invitesTBody.querySelectorAll('.chkRow:checked').length;
@@ -299,7 +317,7 @@
   function renderInvites() {
     if (!INVITES.length) {
       var emptyMsg = (searchQ.value || '').trim() ? 'No matching links.' : 'No invite links yet.';
-      invitesTBody.innerHTML = '<tr><td colspan="8" class="table-empty">' + escAttr(emptyMsg) + '</td></tr>';
+      invitesTBody.innerHTML = '<tr><td colspan="' + (ACCESS_ENABLED ? 9 : 8) + '" class="table-empty">' + escAttr(emptyMsg) + '</td></tr>';
       if (chkAll) chkAll.checked = false;
       updateBulkButtons();
       return;
@@ -322,6 +340,7 @@
         + '<td data-label="Uses" style="white-space:nowrap;">' + escAttr(uses) + '</td>'
         + '<td data-label="Expires"><input class="inExpires input input--compact input--date" type="date" data-token="' + escAttr(row.token) + '" value="' + escAttr(expVal) + '" title="' + escAttr(expTitle) + '" aria-label="Expiry date"/></td>'
         + '<td data-label="Album">' + escAttr(row.albumName || 'None') + '</td>'
+        + (ACCESS_ENABLED ? '<td data-label="Emails"><input class="inEmails input input--compact" data-token="' + escAttr(row.token) + '" value="' + escAttr((row.emails || []).join(', ')) + '" title="' + escAttr((row.emails || []).join(', ')) + '" aria-label="Allowed emails"/></td>' : '')
         + '<td data-label="URLs"><input class="chkUrl" type="checkbox" data-token="' + escAttr(row.token) + '"' + (row.allowUrlUploads ? ' checked' : '') + ' aria-label="Allow URL uploads"/></td>'
         + '<td class="td-actions">'
         + '<div class="row-actions">'
@@ -339,8 +358,10 @@
       var inExp = invitesTBody.querySelector('.inExpires[data-token="' + token + '"]');
       var btn = invitesTBody.querySelector('.btnSave[data-token="' + token + '"]');
       var chkUrl = invitesTBody.querySelector('.chkUrl[data-token="' + token + '"]');
+      var inEmails = invitesTBody.querySelector('.inEmails[data-token="' + token + '"]');
       if (!inName || !inExp || !chkUrl || !btn) return;
       var changed =
+        (inEmails ? inEmails.value.trim() !== inEmails.getAttribute('data-original') : false) ||
         (inName.value || '').trim() !== (inName.getAttribute('data-original') || '') ||
         (inExp.value || '') !== (inExp.getAttribute('data-original') || '') ||
         chkUrl.checked !== chkUrl.defaultChecked;
@@ -355,6 +376,11 @@
       if (inName) inName.setAttribute('data-original', (row.name || '').trim());
       var dStr = row.expiresAt ? new Date(row.expiresAt).toISOString().slice(0, 10) : '';
       if (inExp) inExp.setAttribute('data-original', dStr);
+      var inEmails = invitesTBody.querySelector('.inEmails[data-token="' + token + '"]');
+      if (inEmails) {
+        inEmails.setAttribute('data-original', (row.emails || []).join(', '));
+        inEmails.addEventListener('input', function () { updateSaveState(token); });
+      }
       if (inName) inName.addEventListener('input', function () { updateSaveState(token); });
       if (inExp) inExp.addEventListener('change', function () { updateSaveState(token); });
       var chkUrl = invitesTBody.querySelector('.chkUrl[data-token="' + token + '"]');
@@ -378,6 +404,8 @@
         var name = invitesTBody.querySelector('.inName[data-token="' + token + '"]').value.trim();
         var expVal = invitesTBody.querySelector('.inExpires[data-token="' + token + '"]').value;
         var payload = { name: name, allowUrlUploads: invitesTBody.querySelector('.chkUrl[data-token="' + token + '"]').checked };
+        var inEmails = invitesTBody.querySelector('.inEmails[data-token="' + token + '"]');
+        if (inEmails) payload.emails = inEmails.value;
         if (expVal) {
           var dt = new Date(expVal);
           dt.setHours(23, 59, 59, 999);
@@ -392,8 +420,13 @@
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
             body: JSON.stringify(payload),
           });
-          if (!r.ok) throw new Error('Update failed');
-          toast('Link updated.', 'ok');
+          var j = await r.json().catch(function () { return {}; });
+          if (!r.ok) {
+            toast(ACCESS_ERRORS.indexOf(j.error) >= 0 ? window.__header.formatApiError(j.error) : 'Could not update link.', 'err');
+            updateSaveState(token);
+            return;
+          }
+          notify(j, 'Link updated.');
           await loadInvites();
         } catch (e) {
           toast('Could not update link.', 'err');
@@ -412,14 +445,16 @@
           var items = j && j.items ? j.items : [];
           var body = document.createElement('div');
           body.className = 'modal-body-scroll';
+          var hasEmail = items.some(function (it) { return it.accessEmail; });
           if (items.length) {
             var tbl =
-              '<table class="data-table data-table--responsive"><thead><tr><th>When</th><th>IP</th><th>Filename</th><th>Size</th></tr></thead><tbody>';
+              '<table class="data-table data-table--responsive"><thead><tr><th>When</th><th>IP</th>' + (hasEmail ? '<th>Email</th>' : '') + '<th>Filename</th><th>Size</th></tr></thead><tbody>';
             items.forEach(function (it) {
               tbl +=
                 '<tr>'
                 + '<td data-label="When">' + escAttr(new Date(it.uploadedAt).toLocaleString()) + '</td>'
                 + '<td data-label="IP" class="text-mono text-xs">' + escAttr(it.ip || '-') + '</td>'
+                + (hasEmail ? '<td data-label="Email" style="overflow-wrap:anywhere;">' + escAttr(it.accessEmail || '-') + '</td>' : '')
                 + '<td data-label="File" style="overflow-wrap:anywhere;">' + escAttr(it.filename) + '</td>'
                 + '<td data-label="Size" style="white-space:nowrap;">' + escAttr(formatBytes(it.size || 0)) + '</td>'
                 + '</tr>';
@@ -515,7 +550,7 @@
         body: JSON.stringify({ tokens: toks, action: 'disable' }),
       });
       if (!r.ok) throw new Error('disable');
-      toast('Disabled ' + toks.length + (toks.length === 1 ? ' link.' : ' links.'), 'ok');
+      notify(await r.json().catch(function () { return {}; }), 'Disabled ' + toks.length + (toks.length === 1 ? ' link.' : ' links.'));
       await loadInvites();
     } catch (e) {
       toast('Could not disable selected links.', 'err');
@@ -532,7 +567,7 @@
         body: JSON.stringify({ tokens: toks, action: 'enable' }),
       });
       if (!r.ok) throw new Error('enable');
-      toast('Enabled ' + toks.length + (toks.length === 1 ? ' link.' : ' links.'), 'ok');
+      notify(await r.json().catch(function () { return {}; }), 'Enabled ' + toks.length + (toks.length === 1 ? ' link.' : ' links.'));
       await loadInvites();
     } catch (e) {
       toast('Could not enable selected links.', 'err');
@@ -551,7 +586,7 @@
         body: JSON.stringify({ tokens: toks }),
       });
       if (!r.ok) throw new Error('delete');
-      toast('Deleted ' + label + '.', 'ok');
+      notify(await r.json().catch(function () { return {}; }), 'Deleted ' + label + '.');
       await loadInvites();
     } catch (e) {
       toast('Could not delete selected links.', 'err');
