@@ -44,7 +44,7 @@ Semantic status palettes (green, red, amber, blue) keep existing light and dark 
 
 - Body font: `DM Sans`, falling back to `system-ui, -apple-system, sans-serif`.
 - Monospace font: `JetBrains Mono`, falling back to `ui-monospace, monospace`.
-- Load Google Fonts via `<link rel="preconnect">` and `<link rel="stylesheet">` in HTML `<head>` instead of CSS `@import` so stylesheets do not block on a serial font fetch.
+- Both fonts are in `frontend/fonts/` and declared with `@font-face` in `styles.css`. Icons are inline SVG. Pages load nothing from other sites.
 - Border radii: `--radius: 10px` (controls, items, banners), `--radius-lg: 14px` (cards, modals, dropzone).
 - Elevation: subtle single card shadow (`--shadow-card`) and ring shadow on focus (`--shadow-focus`).
 

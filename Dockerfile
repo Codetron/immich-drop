@@ -29,8 +29,9 @@ RUN pip install --no-cache-dir --upgrade pip setuptools wheel \
 COPY . /immich_drop
 
 # Ensure all source files are readable (fix permission issues)
-RUN chmod -R 644 /immich_drop/*.py /immich_drop/app/*.py /immich_drop/frontend/* && \
-    chmod 755 /immich_drop /immich_drop/app /immich_drop/frontend
+RUN chmod 644 /immich_drop/*.py /immich_drop/app/*.py && \
+    chmod -R u=rwX,go=rX /immich_drop/frontend && \
+    chmod 755 /immich_drop /immich_drop/app
 
 # Data dir for SQLite (state.db)
 # Opt-in non-root: run with `user: "1000:1000"` in compose. Default stays root.

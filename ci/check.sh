@@ -34,6 +34,7 @@ url = "http://127.0.0.1:8080"
 for _ in range(30):
     try:
         httpx.get(f"{url}/api/config").raise_for_status()
+        httpx.get(f"{url}/static/fonts/dm-sans-latin.woff2").raise_for_status()
         break
     except httpx.HTTPError:
         time.sleep(1)

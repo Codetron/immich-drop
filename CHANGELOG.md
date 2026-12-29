@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - The admin page is no longer readable without a login. `/static/menu.js` needs a session, the HTML files are served only by their own routes, and `/docs`, `/redoc` and `/openapi.json` are off.
+- Pages load nothing from other sites. The two fonts are served by the app instead of Google Fonts, so a visitor's browser no longer contacts Google.
 - BREAKING for the previous fork release: `CF_ACCESS_GROUP_ID` is replaced by `CF_ACCESS_POLICY_ID`, the id of a reusable Access policy. The app now edits that policy's include list instead of a group, so the API token can be limited to that single policy ("Individual Access Policy: Admin") instead of every group of the account.
 - BREAKING for API callers: `SOCIAL_MEDIA_UPLOADS_ENABLED=false` now also disables `POST /api/upload/url` and `/upload/urls` (403 `url_uploads_disabled`). Before, it only hid the UI.
 - Only photos and videos are forwarded to Immich. Content is checked by magic bytes before the upload, so a file that is not an image or video (SVG, HTML, PDF, ZIP, executable, text, WAV) is refused with 415 `Unsupported file type`, whatever its name. Immich only checks the extension. BREAKING for callers that upload other file types or raw formats outside the supported list (README, Uploads).
