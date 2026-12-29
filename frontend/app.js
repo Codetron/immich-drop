@@ -102,7 +102,6 @@ function formatErr(code, fallback) {
 function addItem(file) {
   const id = randomId();
   items.unshift({ id, file, name: file.name, size: file.size, status: 'queued', progress: 0, message: '' });
-  render();
 }
 
 function retryItem(id) {
@@ -111,7 +110,7 @@ function retryItem(id) {
   it.status = 'queued';
   it.progress = 0;
   it.message = '';
-  render();
+  renderItem(it);
   runQueue();
 }
 
@@ -214,7 +213,6 @@ function patchItemCard(card, it) {
 // Reconcile item cards in place so progress bars animate smoothly
 function render() {
   const itemsEl = document.getElementById('items');
-  const queueSummary = document.getElementById('queueSummary');
   if (!itemsEl) return;
 
   const existing = new Map();
@@ -232,13 +230,24 @@ function render() {
     if (!card) {
       card = createItemCard(it);
     }
+    it.card = card;
     patchItemCard(card, it);
     const currentAtIdx = itemsEl.children[idx];
     if (currentAtIdx !== card) {
       itemsEl.insertBefore(card, currentAtIdx || null);
     }
   });
+  renderCounts();
+}
 
+// One item changed: with hundreds of photos a full render on every progress event freezes the page
+function renderItem(it) {
+  if (it.card) patchItemCard(it.card, it);
+  renderCounts();
+}
+
+function renderCounts() {
+  const queueSummary = document.getElementById('queueSummary');
   const c = { queued: 0, uploading: 0, done: 0, dup: 0, err: 0 };
   for (const it of items) {
     if (it.status === 'queued' || it.status === 'checking') c.queued++;
@@ -296,7 +305,7 @@ function openSocket() {
     if (FINAL_STATES.has(it.status)) {
       it.progress = 100;
     }
-    render();
+    renderItem(it);
   };
   socket.onclose = () => setTimeout(openSocket, 2000);
 }
@@ -324,7 +333,7 @@ async function runNext() {
   if (!next) return;
   next.status = 'sending';
   next.progress = 0;
-  render();
+  renderItem(next);
   inflight++;
   try {
     if (CFG.chunked_uploads_enabled && next.file.size > CFG.chunk_size_mb * 1024 * 1024) {
@@ -335,7 +344,7 @@ async function runNext() {
   } catch (err) {
     next.status = 'error';
     next.message = formatErr(err && err.message ? err.message : String(err), 'Upload failed.');
-    render();
+    renderItem(next);
   } finally {
     inflight--;
     setTimeout(runNext, 50);
@@ -366,7 +375,7 @@ function finishUpload(next, ok, body) {
   if (!ok && next.status !== 'error') {
     next.status = 'error';
     next.message = formatErr(body.error, 'Upload failed.');
-    render();
+    renderItem(next);
     return;
   }
   if (ok) {
@@ -375,7 +384,7 @@ function finishUpload(next, ok, body) {
     next.status = isDuplicate ? 'duplicate' : 'done';
     next.message = formatServerMessage(statusText) || (isDuplicate ? 'Already in library' : 'Uploaded');
     next.progress = 100;
-    render();
+    renderItem(next);
     showToast(isDuplicate ? 'Duplicate: ' + next.name : 'Uploaded: ' + next.name, isDuplicate ? 'warn' : 'ok');
   }
 }
@@ -396,7 +405,7 @@ async function uploadWhole(next) {
     if ((STATUS_ORDER[next.status] ?? 0) <= STATUS_ORDER.sending) {
       next.status = 'sending';
       next.progress = pct;
-      render();
+      renderItem(next);
     }
   });
   finishUpload(next, res.ok, res.body || {});
@@ -450,7 +459,7 @@ async function uploadChunked(next) {
     uploaded++;
     next.status = 'sending';
     next.progress = Math.round((uploaded / total) * 100);
-    render();
+    renderItem(next);
   }
 
   const rc = await fetch('/api/upload/chunk/complete', {
@@ -493,6 +502,7 @@ function enqueueFiles(fileList) {
   }
   if (!accepted.length) return;
   accepted.forEach(addItem);
+  render();
   runQueue();
 }
 

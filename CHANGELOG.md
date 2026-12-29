@@ -20,6 +20,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - The invite list in the admin menu built its links (copy, QR code, open) from the address of the open page. They now use `PUBLIC_BASE_URL`, like the link shown when the invite is created. `GET /api/invites` returns it as `absoluteUrl`.
+- Choosing hundreds of photos froze the upload page: the whole list was drawn again for every photo and every progress update. It is now drawn once, and an update touches only its own row.
 - Uploads held the whole file in memory (several copies for chunked ones). Chunks are now written to disk as they arrive and joined on disk. Hashing, EXIF reads and the forward to Immich read the file in 1 MiB blocks off the event loop.
 - `PATCH /api/invite/{token}` stored `expiresAt` as given. A value with a timezone (such as `2030-01-01T00:00:00Z`) made the expiry check fail silently, so an expired invite still accepted uploads. It is now stored as naive UTC, and a value that is not an ISO date gets 400 `invalid_expiry`.
 
