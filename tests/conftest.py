@@ -98,14 +98,26 @@ def settings():
 
 @pytest.fixture
 def add_invite():
-    """Insert an invite row; keyword args override the columns."""
+    """Insert an invite row; keyword args override the columns.
+
+    `emails` ("a@example.com,b@example.com") and `email_info` (JSON {address: {lang, sent}}, as the first
+    versions stored it) become rows of invite_guests.
+    """
     def add(token="tok", **cols):
+        emails = cols.pop("emails", None) or ""
+        info = json.loads(cols.pop("email_info", None) or "{}")
         row = {"token": token, "max_uses": -1, **cols}
         conn = db.connect()
         conn.execute(
             f"INSERT INTO invites ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
             list(row.values()),
         )
+        for email in filter(None, emails.split(",")):
+            entry = info.get(email, {})
+            conn.execute(
+                "INSERT INTO invite_guests (invite_token, email, lang, sent) VALUES (?,?,?,?)",
+                (token, email, entry.get("lang"), 1 if entry.get("sent") else 0),
+            )
         conn.commit()
         conn.close()
         return token

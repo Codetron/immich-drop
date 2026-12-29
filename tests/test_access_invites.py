@@ -218,7 +218,12 @@ def create(admin, **body):
 
 def stored(column="emails"):
     conn = db.connect()
-    rows = conn.execute(f"SELECT {column} FROM invites").fetchall()
+    if column == "emails":
+        rows = conn.execute(
+            "SELECT (SELECT group_concat(email) FROM (SELECT email FROM invite_guests WHERE invite_token = i.token ORDER BY email)) FROM invites i"
+        ).fetchall()
+    else:
+        rows = conn.execute(f"SELECT {column} FROM invites").fetchall()
     conn.close()
     return [r[0] for r in rows]
 

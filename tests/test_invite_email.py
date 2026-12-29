@@ -1,4 +1,5 @@
 """Emailing the invite link: settings, the SMTP conversation and the API (a fake SMTP, no network)."""
+import json
 import logging
 import smtplib
 from datetime import datetime, timedelta
@@ -329,8 +330,9 @@ def test_each_guest_gets_their_own_language(settings, smtp):
     ("a@example.com, b@example.com", {}),
 ])
 def test_parse_guests(value, langs):
-    emails, got = invites.parse_guests(value)
-    assert emails == "a@example.com,b@example.com" and got == langs
+    got = invites.parse_guests(value)
+    assert [g["email"] for g in got] == ["a@example.com", "b@example.com"]
+    assert {g["email"]: g["lang"] for g in got if g["lang"]} == langs
 
 
 @pytest.mark.parametrize("value, error", [
@@ -344,9 +346,16 @@ def test_parse_guests_errors(value, error):
         invites.parse_guests(value)
 
 
-@pytest.mark.parametrize("text", [None, "", "{", "[1]", '"x"', '{"a@example.com": 5}', '{"a@example.com": {"lang": "xx", "sent": "yes"}}'])
-def test_broken_info_means_english_and_not_sent(text):
-    assert invites.guests("a@example.com", text) == [{"email": "a@example.com", "lang": "en", "sent": False}]
+def guest_with(add_invite, lang, sent=0):
+    """The guest the app reads back for a stored language and sent flag."""
+    add_invite("tok", emails="a@example.com", email_info=json.dumps({"a@example.com": {"lang": lang, "sent": bool(sent)}}))
+    return invites.guests_of("tok")[0]
+
+
+@pytest.mark.parametrize("lang, sent, expected", [(None, 0, ("en", False)), ("xx", 0, ("en", False)), ("it", 1, ("it", True))])
+def test_a_missing_or_unknown_language_means_the_default(add_invite, lang, sent, expected):
+    guest = guest_with(add_invite, lang, sent)
+    assert (guest["lang"], guest["sent"]) == expected
 
 
 # --- template files ---
@@ -393,18 +402,18 @@ def test_the_config_lists_no_language_when_email_is_off(client, cf):
     assert client.get("/api/config").json()["invite_email_langs"] == []
 
 
-def test_default_is_english_else_the_first_code(folder):
+def test_default_is_english_else_the_first_code(folder, add_invite):
     write(folder, "it.tmpl")
     write(folder, "fr.tmpl")
     templates.load_templates(folder)
     assert templates.DEFAULT_LANG == "fr"
-    assert invites.guests("a@example.com", '{"a@example.com": {"lang": "de"}}')[0]["lang"] == "fr"
+    assert guest_with(add_invite, "de")["lang"] == "fr"
 
 
-def test_a_language_whose_file_is_gone_falls_back_to_the_default(folder, settings, smtp):
+def test_a_language_whose_file_is_gone_falls_back_to_the_default(folder, settings, smtp, add_invite):
     write(folder, "en.tmpl", "Subject: English\n\n{link}\n")
     templates.load_templates(folder)
-    assert invites.guests("a@example.com", '{"a@example.com": {"lang": "it"}}')[0]["lang"] == "en"
+    assert guest_with(add_invite, "it")["lang"] == "en"
     assert build_message(settings, "a@example.com", "it", LINK, None)["Subject"] == "English"
 
 
@@ -632,7 +641,7 @@ def test_an_old_database_gets_the_sender_column(tmp_path):
         db.configure(path)
         db.init_db()
         conn = db.connect()
-        assert conn.execute("SELECT sender_name, email_info FROM invites").fetchone() == (None, None)
+        assert conn.execute("SELECT sender_name FROM invites").fetchone() == (None,)
         conn.close()
     finally:
         db.configure(saved)
@@ -772,45 +781,13 @@ def test_patch_keeps_sent_when_the_emails_do_not_change(admin, cf, smtp):
     assert sent_list(listed(admin)) == ["a@example.com", "b@example.com"]
 
 
-def test_concurrent_sends_keep_every_update(add_invite, monkeypatch):
+def test_concurrent_sends_keep_every_update(add_invite):
     import threading
-    import time
     invite_row(add_invite)
-    real = invites.guests
-
-    def slow(*args):
-        # Whoever has read the row waits here, so the other one is sure to arrive while it is still in
-        result = real(*args)
-        time.sleep(0.3)
-        return result
-
-    monkeypatch.setattr(invites, "guests", slow)
-    threads = [threading.Thread(target=invites.update_guests, args=("tok", None, [a])) for a in ("a@example.com", "b@example.com")]
+    threads = [threading.Thread(target=invites.update_guests, args=("tok", None, [a])) for a in ["a@example.com", "b@example.com"] * 10]
     [t.start() for t in threads]
     [t.join() for t in threads]
-    monkeypatch.undo()
-    conn = db.connect()
-    assert sent_list({"guests": invites.guests(*conn.execute("SELECT emails, email_info FROM invites").fetchone())}) == ["a@example.com", "b@example.com"]
-    conn.close()
-
-
-def test_old_database_gets_the_column(tmp_path):
-    import sqlite3
-    path = str(tmp_path / "old.db")
-    old = sqlite3.connect(path)
-    old.execute("CREATE TABLE invites (token TEXT PRIMARY KEY, album_id TEXT, album_name TEXT, max_uses INTEGER, used_count INTEGER, expires_at TEXT, created_at TEXT)")
-    old.execute("INSERT INTO invites (token) VALUES ('old')")
-    old.commit()
-    old.close()
-    saved = db._DB_PATH
-    try:
-        db.configure(path)
-        db.init_db()
-        conn = db.connect()
-        assert conn.execute("SELECT COALESCE(email_info,''), token FROM invites").fetchone() == ("", "old")
-        conn.close()
-    finally:
-        db.configure(saved)
+    assert sent_list({"guests": invites.guests_of("tok")}) == ["a@example.com", "b@example.com"]
 
 
 def test_languages_are_stored_and_used(admin, smtp):
@@ -859,8 +836,8 @@ def test_send_with_a_language_saves_it_and_uses_it(admin, add_invite):
     assert (r.status_code, r.json()) == (400, {"error": "invalid_language"})
 
 
-def test_broken_email_info_in_the_database_is_not_an_error(admin, add_invite):
-    invite_row(add_invite, email_info="{not json")
+def test_an_unknown_language_in_the_database_is_not_an_error(admin, add_invite):
+    invite_row(add_invite, email_info=info_of(a_at_example_com=("xx", False)))
     assert [g["lang"] for g in listed(admin)["guests"]] == ["en", "en"]
     assert admin.post("/api/invite/tok/email").json()["emailFailed"] == []
 

@@ -7,8 +7,11 @@ once at startup via init_db() instead of ad hoc DDL in request handlers.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from datetime import datetime, timezone
+
+from app.utils import EMAIL_RE
 
 logger = logging.getLogger("immich_drop.db")
 
@@ -22,7 +25,10 @@ def configure(path: str) -> None:
 
 def connect() -> sqlite3.Connection:
     """Return a new connection to the state DB (short-lived, caller closes)."""
-    return sqlite3.connect(_DB_PATH, timeout=10)
+    conn = sqlite3.connect(_DB_PATH, timeout=10)
+    # Per connection in SQLite: without it deleting an invite would leave its guests behind
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
 
 
 def _normalize_expiries(cur) -> None:
@@ -35,6 +41,41 @@ def _normalize_expiries(cur) -> None:
         if parsed.tzinfo:
             naive = parsed.astimezone(timezone.utc).replace(tzinfo=None)
             cur.execute("UPDATE invites SET expires_at = ? WHERE token = ?", (naive.isoformat(), token))
+
+
+def _drop_emails(conn) -> None:
+    conn.execute("ALTER TABLE invites DROP COLUMN emails")
+
+
+def _migrate_guests() -> None:
+    """Move the old `invites.emails` column into `invite_guests` and drop it, all or nothing; a failure stops the startup.
+
+    Idempotent: without the column there is nothing to do, and a rolled back run leaves the column for the next one.
+    Without guests an email-restricted invite would let nobody in, so this never continues past an error.
+    """
+    conn = connect()
+    try:
+        if "emails" not in {row[1] for row in conn.execute("PRAGMA table_info(invites)")}:
+            return
+        if sqlite3.sqlite_version_info < (3, 35):
+            raise RuntimeError("SQLite 3.35 or newer is needed to migrate the invite emails")
+        conn.execute("BEGIN IMMEDIATE")
+        moved = skipped = 0
+        for token, value in conn.execute("SELECT token, emails FROM invites WHERE COALESCE(emails,'') != ''").fetchall():
+            for email in {e.strip().lower() for e in re.split(r"[\s,;]+", value)} - {""}:
+                if EMAIL_RE.match(email):
+                    moved += conn.execute("INSERT OR IGNORE INTO invite_guests (invite_token, email) VALUES (?,?)", (token, email)).rowcount
+                else:
+                    skipped += 1
+        _drop_emails(conn)
+        conn.commit()
+        logger.info("Moved %d invite emails to invite_guests (%d not valid, skipped)", moved, skipped)
+    except Exception as e:
+        conn.rollback()
+        logger.error("Could not move the invite emails to invite_guests (%s): fix this and restart; nothing was changed", type(e).__name__)
+        raise
+    finally:
+        conn.close()
 
 
 def init_db() -> None:
@@ -81,8 +122,6 @@ def init_db() -> None:
             "ALTER TABLE invites ADD COLUMN name TEXT",
             "ALTER TABLE invites ADD COLUMN disabled INTEGER DEFAULT 0",
             "ALTER TABLE invites ADD COLUMN allow_url_uploads INTEGER DEFAULT 0",
-            "ALTER TABLE invites ADD COLUMN emails TEXT",
-            "ALTER TABLE invites ADD COLUMN email_info TEXT",
             "ALTER TABLE invites ADD COLUMN sender_name TEXT",
         ):
             try:
@@ -90,6 +129,17 @@ def init_db() -> None:
             except sqlite3.OperationalError:
                 pass
         _normalize_expiries(cur)
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS invite_guests (
+                invite_token TEXT NOT NULL REFERENCES invites(token) ON DELETE CASCADE,
+                email TEXT NOT NULL,
+                lang TEXT,
+                sent INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (invite_token, email)
+            );
+            """
+        )
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS platform_cookies (
@@ -135,6 +185,7 @@ def init_db() -> None:
         logger.exception("Failed to initialize state DB: %s", e)
     finally:
         conn.close()
+    _migrate_guests()
 
 
 def get_app_settings(state_db: str, keys: list[str]) -> dict[str, str]:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from contextlib import closing
 from datetime import datetime
 from typing import Optional
@@ -14,15 +13,15 @@ MAX_NAME = 60
 
 
 def usable_emails() -> set[str]:
-    """Emails of invites that are not disabled, expired or exhausted (a claimed one-time invite stays usable)."""
+    """Emails of the guests of invites that are not disabled, expired or exhausted (a claimed one-time invite stays usable)."""
     with closing(db.connect()) as conn:
         rows = conn.execute(
-            "SELECT emails, expires_at, max_uses, COALESCE(used_count,0) FROM invites "
-            "WHERE COALESCE(disabled,0) = 0 AND COALESCE(emails,'') != ''"
+            "SELECT g.email, i.expires_at, i.max_uses, COALESCE(i.used_count,0) FROM invite_guests g "
+            "JOIN invites i ON i.token = g.invite_token WHERE COALESCE(i.disabled,0) = 0"
         ).fetchall()
     now = datetime.utcnow()
     emails: set[str] = set()
-    for value, expires_at, max_uses, used in rows:
+    for email, expires_at, max_uses, used in rows:
         try:
             if expires_at and now > datetime.fromisoformat(expires_at):
                 continue
@@ -31,8 +30,18 @@ def usable_emails() -> set[str]:
         except (TypeError, ValueError):
             # A value that cannot be compared must never let an email in
             continue
-        emails.update(value.split(","))
+        emails.add(email)
     return emails
+
+
+def allows(token: str, email: str) -> Optional[bool]:
+    """Whether this email is a guest of the invite; None when there is no such invite (a share key, for instance)."""
+    with closing(db.connect()) as conn:
+        row = conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM invite_guests WHERE invite_token = ? AND email = ?) FROM invites WHERE token = ?",
+            (token, email, token),
+        ).fetchone()
+    return None if row is None else bool(row[0])
 
 
 def invite_status(max_uses, used_count, expires_at, claimed, disabled, now: datetime):
@@ -81,13 +90,13 @@ def parse_sender_name(value) -> str:
     return name
 
 
-def parse_guests(value) -> tuple[str, dict]:
-    """(`emails` as stored, {email: lang}) from a list of strings or {"email", "lang"} items, or a comma string.
+def parse_guests(value) -> list[dict]:
+    """[{"email", "lang"}] (sorted, lowercase; lang None when not given) from a list of strings or {"email", "lang"} items, or a string.
 
     Raises ValueError with the error key: invalid_emails, emails_required or invalid_language.
     """
     if not isinstance(value, list):
-        return parse_emails(value), {}
+        return [{"email": e, "lang": None} for e in parse_emails(value).split(",")]
     items = [i if isinstance(i, dict) else {"email": i} for i in value]
     langs = {}
     for item in items:
@@ -96,83 +105,72 @@ def parse_guests(value) -> tuple[str, dict]:
             raise ValueError("invalid_language")
         if lang and isinstance(item.get("email"), str):
             langs[item["email"].strip().lower()] = lang
-    emails = parse_emails([i.get("email") for i in items])
-    return emails, {e: l for e, l in langs.items() if e in emails.split(",")}
+    return [{"email": e, "lang": langs.get(e)} for e in parse_emails([i.get("email") for i in items]).split(",")]
 
 
-def guests(emails: str, info_text: Optional[str]) -> list[dict]:
-    """[{email, lang, sent}] for the addresses of an invite; missing or bad `email_info` means the default language, not sent."""
-    try:
-        info = json.loads(info_text or "{}")
-    except ValueError:
-        info = {}
-    info = info if isinstance(info, dict) else {}
-    out = []
-    for email in filter(None, (emails or "").split(",")):
-        entry = info.get(email) if isinstance(info.get(email), dict) else {}
-        lang = entry.get("lang")
-        out.append({
-            "email": email, "lang": lang if lang in templates.LANGS else templates.DEFAULT_LANG, "sent": entry.get("sent") is True,
-        })
-    return out
+def _guest(email: str, lang: Optional[str], sent: int) -> dict:
+    """A stored guest; a language that has no template any more (or none) is the default one."""
+    return {"email": email, "lang": lang if lang in templates.LANGS else templates.DEFAULT_LANG, "sent": bool(sent)}
 
 
-def _dump(guest_list: list[dict]) -> str:
-    return json.dumps({g["email"]: {"lang": g["lang"], "sent": g["sent"]} for g in guest_list})
+def save_guests(cur, token: str, guest_list: list[dict], sender_name: str) -> None:
+    """Store the guests of a new invite (none sent yet) and the inviter's name."""
+    cur.executemany("INSERT INTO invite_guests (invite_token, email, lang) VALUES (?,?,?)", [(token, g["email"], g["lang"]) for g in guest_list])
+    cur.execute("UPDATE invites SET sender_name = ? WHERE token = ?", (sender_name or None, token))
 
 
-def save_guests(cur, token: str, emails: str, langs: dict, sender_name: str) -> None:
-    """Store the addresses of a new invite with their languages (none sent yet) and the inviter's name."""
-    new = [{"email": e, "lang": langs.get(e, templates.DEFAULT_LANG), "sent": False} for e in emails.split(",") if e]
-    cur.execute("UPDATE invites SET emails = ?, email_info = ?, sender_name = ? WHERE token = ?", (emails, _dump(new), sender_name or None, token))
+def set_guests(cur, token: str, owner_user_id: str, guest_list: list[dict]) -> Optional[list[str]]:
+    """Make these the guests of the invite: known ones keep their state (and their language unless a new one is given), new ones are not sent.
 
-
-def merge_guests(cur, token: str, owner_user_id: str, emails: str, langs: dict) -> list[str]:
-    """Set the addresses of an invite: known ones keep their language and state unless a new language is given; new ones are default, not sent.
-
-    Returns the addresses that were not on the invite before.
+    Returns the addresses that were not guests before, or None when the invite is not this owner's.
     """
-    row = cur.execute("SELECT COALESCE(emails,''), email_info FROM invites WHERE token = ? AND owner_user_id = ?", (token, owner_user_id)).fetchone()
-    if not row:
-        return []
-    old = {g["email"]: g for g in guests(*row)}
-    merged = []
-    for e in emails.split(","):
-        g = old.get(e, {"lang": templates.DEFAULT_LANG, "sent": False})
-        merged.append({"email": e, "lang": langs.get(e, g["lang"]), "sent": g["sent"]})
-    cur.execute("UPDATE invites SET emails = ?, email_info = ? WHERE token = ?", (emails, _dump(merged), token))
-    return [e for e in emails.split(",") if e not in old]
+    if not cur.execute("SELECT 1 FROM invites WHERE token = ? AND owner_user_id = ?", (token, owner_user_id)).fetchone():
+        return None
+    known = {r[0] for r in cur.execute("SELECT email FROM invite_guests WHERE invite_token = ?", (token,))}
+    wanted = {g["email"] for g in guest_list}
+    cur.executemany("DELETE FROM invite_guests WHERE invite_token = ? AND email = ?", [(token, e) for e in known - wanted])
+    cur.executemany(
+        "INSERT INTO invite_guests (invite_token, email, lang) VALUES (?,?,?) "
+        "ON CONFLICT (invite_token, email) DO UPDATE SET lang = COALESCE(excluded.lang, lang)",
+        [(token, g["email"], g["lang"]) for g in guest_list],
+    )
+    return [g["email"] for g in guest_list if g["email"] not in known]
 
 
 def remove_guests(token: str, owner_user_id: str, addresses: list[str]) -> None:
     """Take these addresses off an invite (undoing an add that Cloudflare did not accept)."""
     with closing(db.connect()) as conn:
-        row = conn.execute("SELECT COALESCE(emails,''), email_info FROM invites WHERE token = ? AND owner_user_id = ?", (token, owner_user_id)).fetchone()
-        if row:
-            kept = [g for g in guests(*row) if g["email"] not in addresses]
-            conn.execute("UPDATE invites SET emails = ?, email_info = ? WHERE token = ?", (",".join(g["email"] for g in kept), _dump(kept), token))
-            conn.commit()
+        conn.executemany(
+            "DELETE FROM invite_guests WHERE invite_token = ? AND email = ? "
+            "AND invite_token IN (SELECT token FROM invites WHERE token = ? AND owner_user_id = ?)",
+            [(token, a, token, owner_user_id) for a in addresses],
+        )
+        conn.commit()
+
+
+def guests_by_token(tokens: list[str]) -> dict[str, list[dict]]:
+    """{token: [{email, lang, sent}]} for these invites, sorted by address."""
+    out: dict[str, list[dict]] = {t: [] for t in tokens}
+    with closing(db.connect()) as conn:
+        rows = conn.execute(
+            f"SELECT invite_token, email, lang, sent FROM invite_guests WHERE invite_token IN ({','.join('?' * len(tokens))}) ORDER BY email",
+            tokens,
+        ).fetchall()
+    for token, email, lang, sent in rows:
+        out[token].append(_guest(email, lang, sent))
+    return out
 
 
 def guests_of(token: str) -> list[dict]:
     """[{email, lang, sent}] of an invite."""
-    with closing(db.connect()) as conn:
-        row = conn.execute("SELECT COALESCE(emails,''), email_info FROM invites WHERE token = ?", (token,)).fetchone()
-    return guests(*row) if row else []
+    return guests_by_token([token])[token]
 
 
 def update_guests(token: str, langs: Optional[dict] = None, sent: Optional[list] = None) -> None:
-    """Save languages and mark addresses as sent in one write transaction; addresses not on the invite are ignored."""
+    """Save languages and mark addresses as sent; addresses that are not guests of the invite are ignored."""
     with closing(db.connect()) as conn:
-        # Two sends at once queue here instead of overwriting each other's update
-        conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT COALESCE(emails,''), email_info FROM invites WHERE token = ?", (token,)).fetchone()
-        if row:
-            current = guests(*row)
-            for g in current:
-                g["lang"] = (langs or {}).get(g["email"], g["lang"])
-                g["sent"] = g["sent"] or g["email"] in (sent or [])
-            conn.execute("UPDATE invites SET email_info = ? WHERE token = ?", (_dump(current), token))
+        conn.executemany("UPDATE invite_guests SET lang = ? WHERE invite_token = ? AND email = ?", [(l, token, a) for a, l in (langs or {}).items()])
+        conn.executemany("UPDATE invite_guests SET sent = 1 WHERE invite_token = ? AND email = ?", [(token, a) for a in sent or []])
         conn.commit()
 
 
@@ -187,11 +185,9 @@ def mailable(token: str, owner_user_id: str) -> Optional[dict]:
     """What the send route needs of an invite of this owner: {expires_at, active, guests}; None when it is not theirs."""
     with closing(db.connect()) as conn:
         row = conn.execute(
-            "SELECT max_uses, used_count, expires_at, COALESCE(claimed,0), COALESCE(disabled,0), COALESCE(emails,''), email_info "
+            "SELECT max_uses, used_count, expires_at, COALESCE(claimed,0), COALESCE(disabled,0) "
             "FROM invites WHERE token = ? AND owner_user_id = ?", (token, owner_user_id)
         ).fetchone()
     if not row:
         return None
-    max_uses, used_count, expires_at, claimed, disabled, emails, email_info = row
-    active = invite_status(max_uses, used_count, expires_at, claimed, disabled, datetime.utcnow())[2]
-    return {"expires_at": expires_at, "active": active, "guests": guests(emails, email_info)}
+    return {"expires_at": row[2], "active": invite_status(*row, datetime.utcnow())[2], "guests": guests_of(token)}
