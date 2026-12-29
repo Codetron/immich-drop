@@ -115,3 +115,12 @@ def login(client):
 def chunk_files():
     """Everything staged under the chunk dir."""
     return [os.path.join(d, f) for d, _, fs in os.walk(app_module.CHUNK_ROOT) for f in fs]
+
+
+def asset_payload(request: httpx.Request) -> bytes:
+    """The file bytes inside the multipart body sent to Immich."""
+    boundary = request.headers["content-type"].split("boundary=")[1].encode()
+    body = request.content
+    start = body.index(b'name="assetData"')
+    start = body.index(b"\r\n\r\n", start) + 4
+    return body[start:body.rindex(b"\r\n--" + boundary + b"--")]

@@ -5,10 +5,10 @@ API Routes for immich-drop extensions
 """
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form, BackgroundTasks, Request
 from fastapi.responses import JSONResponse
-from typing import List, Optional
+from typing import BinaryIO, List, Optional
 from pydantic import BaseModel
 from datetime import datetime, timezone
-import hashlib
+import io
 import httpx
 import os
 import base64
@@ -28,7 +28,7 @@ from .url_downloader import (
     SUPPORTED_PATTERNS,
 )
 from .cookie_manager import get_cookie_file_for_platform
-from .utils import detect_file_type
+from .utils import detect_file_type, file_size, sha1_hex
 from .job_manager import create_job, get_job, update_job
 
 
@@ -110,7 +110,7 @@ class JobStatusResponse(BaseModel):
 # ============================================================================
 
 async def upload_to_immich(
-    file_content: bytes,
+    file: BinaryIO,
     filename: str,
     content_type: str,
     config,  # Config object from main app
@@ -118,13 +118,15 @@ async def upload_to_immich(
     file_created_at: Optional[datetime] = None,
 ) -> UploadResult:
     """Upload a file to Immich server"""
-    sha1 = hashlib.sha1(file_content).hexdigest()
+    if config.too_large(file_size(file)):
+        return UploadResult(filename=filename, status="error", error="file_too_large")
+    sha1 = await asyncio.to_thread(sha1_hex, file)
     headers = {"x-api-key": config.immich_api_key}
     outcome = await immich_client.upload_asset(
         httpx_client,
         config.normalized_base_url,
         headers,
-        file_bytes=file_content,
+        file=file,
         filename=filename,
         content_type=content_type,
         checksum=sha1,
@@ -259,14 +261,11 @@ def create_api_routes(config, authorize=None):
 
             try:
                 for download_result in successful_downloads:
-                    with open(download_result.filepath, "rb") as f:
-                        file_content = f.read()
-
                     logger.info(
                         "Uploading to Immich: filename=%s content_type=%s size=%d bytes",
                         download_result.filename,
                         download_result.content_type,
-                        len(file_content),
+                        os.path.getsize(download_result.filepath),
                     )
 
                     file_created_at = None
@@ -275,14 +274,15 @@ def create_api_routes(config, authorize=None):
                         if timestamp:
                             file_created_at = datetime.fromtimestamp(timestamp, tz=timezone.utc)
 
-                    upload_result = await upload_to_immich(
-                        file_content=file_content,
-                        filename=download_result.filename,
-                        content_type=download_result.content_type,
-                        config=config,
-                        httpx_client=httpx_client,
-                        file_created_at=file_created_at,
-                    )
+                    with open(download_result.filepath, "rb") as f:
+                        upload_result = await upload_to_immich(
+                            file=f,
+                            filename=download_result.filename,
+                            content_type=download_result.content_type,
+                            config=config,
+                            httpx_client=httpx_client,
+                            file_created_at=file_created_at,
+                        )
                     upload_result.platform = source_label
 
                     target_album = album_name
@@ -390,23 +390,21 @@ def create_api_routes(config, authorize=None):
                 continue
 
             try:
-                with open(download_result.filepath, "rb") as f:
-                    file_content = f.read()
-
                 file_created_at = None
                 if download_result.metadata:
                     timestamp = download_result.metadata.get("timestamp")
                     if timestamp:
                         file_created_at = datetime.fromtimestamp(timestamp, tz=timezone.utc)
 
-                upload_result = await upload_to_immich(
-                    file_content=file_content,
-                    filename=download_result.filename,
-                    content_type=download_result.content_type,
-                    config=config,
-                    httpx_client=httpx_client,
-                    file_created_at=file_created_at,
-                )
+                with open(download_result.filepath, "rb") as f:
+                    upload_result = await upload_to_immich(
+                        file=f,
+                        filename=download_result.filename,
+                        content_type=download_result.content_type,
+                        config=config,
+                        httpx_client=httpx_client,
+                        file_created_at=file_created_at,
+                    )
                 upload_result.platform = source_label
 
                 # Add to album
@@ -458,12 +456,11 @@ def create_api_routes(config, authorize=None):
         results = []
 
         for file in files:
-            contents = await file.read()
             filename = file.filename or f"upload_{datetime.utcnow().timestamp()}"
             content_type = file.content_type or "application/octet-stream"
 
             upload_result = await upload_to_immich(
-                file_content=contents,
+                file=file.file,
                 filename=filename,
                 content_type=content_type,
                 config=config,
@@ -504,12 +501,13 @@ def create_api_routes(config, authorize=None):
             if denied:
                 return denied
         httpx_client = request.app.state.httpx_client
-        contents = await file.read()
+        if config.too_large(file.size or 0):
+            return JSONResponse({"error": "file_too_large"}, status_code=413)
         filename = file.filename or f"upload_{datetime.utcnow().timestamp()}"
         content_type = file.content_type or "application/octet-stream"
 
         upload_result = await upload_to_immich(
-            file_content=contents,
+            file=file.file,
             filename=filename,
             content_type=content_type,
             config=config,
@@ -554,6 +552,8 @@ def create_api_routes(config, authorize=None):
             file_content = base64.b64decode(data_str)
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid base64 data: {str(e)}")
+        if config.too_large(len(file_content)):
+            return JSONResponse({"error": "file_too_large"}, status_code=413)
 
         # Detect file type from magic bytes
         detected_ext, detected_mime = detect_file_type(file_content)
@@ -576,7 +576,7 @@ def create_api_routes(config, authorize=None):
             content_type = content_type or "application/octet-stream"
 
         upload_result = await upload_to_immich(
-            file_content=file_content,
+            file=io.BytesIO(file_content),
             filename=filename,
             content_type=content_type,
             config=config,

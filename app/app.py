@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import binascii
-import io
 import json
 import hashlib
 import os
@@ -23,7 +22,7 @@ import time
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import BinaryIO, Dict, List, Optional
 
 import httpx
 import logging
@@ -42,6 +41,7 @@ except Exception:
 from app.config import Settings, load_settings
 from app import db, immich_client
 from app.immich_client import to_immich_iso
+from app.utils import file_size, sha1_hex
 from app.job_manager import cleanup_expired
 from version import VERSION
 
@@ -209,12 +209,6 @@ hub = SessionHub()
 
 # ---------- Helpers ----------
 
-def sha1_hex(file_bytes: bytes) -> str:
-    """Return SHA-1 hex digest of file_bytes."""
-    h = hashlib.sha1()
-    h.update(file_bytes)
-    return h.hexdigest()
-
 _ID_RE = re.compile(r"^[0-9a-fA-F][0-9a-fA-F\-]{0,63}$")
 
 
@@ -253,14 +247,15 @@ def sanitize_filename(name: Optional[str]) -> str:
     cleaned = ''.join(cleaned_chars).strip()
     return cleaned or "file"
 
-def read_exif_datetimes(file_bytes: bytes):
+def read_exif_datetimes(file: BinaryIO):
     """
     Extract EXIF DateTimeOriginal / ModifyDate values when possible.
     Returns (created, modified) as datetime or (None, None) on failure.
     """
     created = modified = None
     try:
-        with Image.open(io.BytesIO(file_bytes)) as im:
+        file.seek(0)
+        with Image.open(file) as im:
             exif = getattr(im, "_getexif", lambda: None)() or {}
             if exif:
                 tags = {ExifTags.TAGS.get(k, k): v for k, v in exif.items()}
@@ -749,7 +744,7 @@ def log_upload_event(request: Request, invite_token: Optional[str], fingerprint:
 async def process_upload(
     request: Request,
     *,
-    raw: bytes,
+    file: BinaryIO,
     orig_name: str,
     content_type: Optional[str],
     item_id: str,
@@ -759,10 +754,13 @@ async def process_upload(
     fingerprint: Optional[str],
 ) -> JSONResponse:
     """Dedupe-check and forward one file to Immich, streaming progress via WS."""
-    size = len(raw)
-    checksum = sha1_hex(raw)
+    size = file_size(file)
+    if SETTINGS.too_large(size):
+        await send_progress(session_id, item_id, "error", 100, "File too large")
+        return JSONResponse({"error": "file_too_large"}, status_code=413)
+    checksum = await asyncio.to_thread(sha1_hex, file)
 
-    exif_created, exif_modified = read_exif_datetimes(raw)
+    exif_created, exif_modified = await asyncio.to_thread(read_exif_datetimes, file)
     created_at = exif_created or (datetime.fromtimestamp(last_modified / 1000, tz=timezone.utc) if last_modified else datetime.now(timezone.utc))
     modified_at = exif_modified or created_at
     created_iso = to_immich_iso(created_at)
@@ -812,7 +810,7 @@ async def process_upload(
         app.state.httpx_client,
         SETTINGS.normalized_base_url,
         upload_headers,
-        file_bytes=raw,
+        file=file,
         filename=safe_name,
         content_type=content_type or "application/octet-stream",
         checksum=checksum,
@@ -866,10 +864,9 @@ async def api_upload(
     denied = await authorize_upload(request, invite_token, session_id)
     if denied:
         return denied
-    raw = await file.read()
     return await process_upload(
         request,
-        raw=raw,
+        file=file.file,
         orig_name=file.filename or "file",
         content_type=file.content_type,
         item_id=item_id,
@@ -1101,6 +1098,12 @@ async def api_upload_chunk_init(request: Request) -> JSONResponse:
     denied = await _guard_chunked_upload(request, (data or {}).get("invite_token"), session_id)
     if denied:
         return denied
+    try:
+        declared_size = int((data or {}).get("size") or 0)
+    except (TypeError, ValueError):
+        declared_size = 0
+    if SETTINGS.too_large(declared_size):
+        return JSONResponse({"error": "file_too_large"}, status_code=413)
     d = _chunk_dir(session_id, item_id)
     try:
         os.makedirs(d, exist_ok=True)
@@ -1134,7 +1137,14 @@ async def api_upload_chunk(
     denied = await _guard_chunked_upload(request, invite_token, session_id)
     if denied:
         return denied
+    if not 0 <= chunk_index < total_chunks:
+        return JSONResponse({"error": "invalid_chunk"}, status_code=400)
     d = _chunk_dir(session_id, item_id)
+    part_path = os.path.join(d, f"part_{chunk_index:06d}")
+    stored = sum(p.stat().st_size for p in Path(d).glob("part_*") if str(p) != part_path)
+    if SETTINGS.too_large(stored + (chunk.size or 0)):
+        shutil.rmtree(d, ignore_errors=True)
+        return JSONResponse({"error": "file_too_large"}, status_code=413)
     try:
         os.makedirs(d, exist_ok=True)
         # Persist invite token in meta if provided (for consistency)
@@ -1153,9 +1163,10 @@ async def api_upload_chunk(
         with open(meta_path, "w", encoding="utf-8") as f:
             json.dump(meta, f)
         # Save chunk
-        content = await chunk.read()
-        with open(os.path.join(d, f"part_{int(chunk_index):06d}"), "wb") as f:
-            f.write(content)
+        def save_part() -> None:
+            with open(part_path, "wb") as f:
+                shutil.copyfileobj(chunk.file, f)
+        await asyncio.to_thread(save_part)
     except Exception as e:
         logger.exception("Chunk write failed: %s", e)
         return JSONResponse({"error": "chunk_write_failed"}, status_code=500)
@@ -1201,42 +1212,38 @@ async def api_upload_chunk_complete(request: Request) -> JSONResponse:
         if not os.path.exists(os.path.join(d, f"part_{i:06d}")):
             return JSONResponse({"error": "missing_part", "index": i}, status_code=400)
 
-    # Assemble by streaming parts into one file (avoids holding two copies in RAM)
+    # Join the parts on disk, dropping each once copied: the file never sits in
+    # RAM and the disk holds at most one extra chunk.
     assembled_path = os.path.join(d, "assembled.bin")
-    try:
+
+    def assemble() -> None:
         with open(assembled_path, "wb") as out:
             for i in range(total_chunks):
                 p = os.path.join(d, f"part_{i:06d}")
                 with open(p, "rb") as f:
-                    while True:
-                        buf = f.read(1024 * 1024)
-                        if not buf:
-                            break
-                        out.write(buf)
+                    shutil.copyfileobj(f, out)
                 os.remove(p)
-        with open(assembled_path, "rb") as f:
-            raw = f.read()
-    except Exception as e:
-        logger.exception("Assemble failed: %s", e)
-        return JSONResponse({"error": "assemble_failed"}, status_code=500)
-    finally:
-        for leftover in (assembled_path, meta_path):
-            with suppress(Exception):
-                os.remove(leftover)
-        with suppress(Exception):
-            os.rmdir(d)
 
-    return await process_upload(
-        request,
-        raw=raw,
-        orig_name=name,
-        content_type=content_type,
-        item_id=item_id,
-        session_id=session_id,
-        last_modified=last_modified,
-        invite_token=invite_token,
-        fingerprint=fingerprint,
-    )
+    try:
+        try:
+            await asyncio.to_thread(assemble)
+        except Exception as e:
+            logger.exception("Assemble failed: %s", e)
+            return JSONResponse({"error": "assemble_failed"}, status_code=500)
+        with open(assembled_path, "rb") as f:
+            return await process_upload(
+                request,
+                file=f,
+                orig_name=name,
+                content_type=content_type,
+                item_id=item_id,
+                session_id=session_id,
+                last_modified=last_modified,
+                invite_token=invite_token,
+                fingerprint=fingerprint,
+            )
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 @app.post("/api/album/reset")
 async def api_album_reset() -> dict:

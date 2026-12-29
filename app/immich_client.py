@@ -16,9 +16,11 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable, Dict, List, Optional
+from typing import BinaryIO, Callable, Dict, List, Optional
 
 import httpx
+
+from .utils import file_size
 
 logger = logging.getLogger("immich_drop.immich_client")
 
@@ -93,7 +95,7 @@ async def upload_asset(
     base_url: str,
     headers: Dict[str, str],
     *,
-    file_bytes: bytes,
+    file: BinaryIO,
     filename: str,
     content_type: str,
     checksum: str,
@@ -102,7 +104,7 @@ async def upload_asset(
     progress: Optional[Callable[[int], None]] = None,
     timeout: float = 300.0,
 ) -> UploadOutcome:
-    """POST /assets with a streaming multipart body and optional progress callback.
+    """POST /assets with a multipart body streamed from file in 1 MiB blocks.
 
     progress is called with 0-100 whenever the sent percentage changes.
     """
@@ -114,23 +116,28 @@ async def upload_asset(
     }
     boundary = uuid.uuid4().hex
     head, tail = _multipart_parts(fields, filename, content_type or "application/octet-stream", boundary)
-    total = len(head) + len(file_bytes) + len(tail)
+    total = len(head) + file_size(file) + len(tail)
+
+    async def blocks():
+        yield head
+        file.seek(0)
+        while chunk := await asyncio.to_thread(file.read, _UPLOAD_CHUNK):
+            yield chunk
+        yield tail
 
     async def body():
         sent = 0
         last_pct = -1
-        for blob in (head, file_bytes, tail):
-            for i in range(0, len(blob), _UPLOAD_CHUNK):
-                chunk = blob[i:i + _UPLOAD_CHUNK]
-                sent += len(chunk)
-                if progress:
-                    pct = int(sent * 100 / total)
-                    if pct != last_pct:
-                        last_pct = pct
-                        progress(pct)
-                yield chunk
-                # Let progress messages flush between chunks
-                await asyncio.sleep(0)
+        async for chunk in blocks():
+            sent += len(chunk)
+            if progress:
+                pct = int(sent * 100 / total)
+                if pct != last_pct:
+                    last_pct = pct
+                    progress(pct)
+            yield chunk
+            # Let progress messages flush between chunks
+            await asyncio.sleep(0)
 
     req_headers = {
         **headers,

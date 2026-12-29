@@ -4,8 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+- `MAX_UPLOAD_SIZE_MB` (default `0`, no limit). Larger files get 413 `file_too_large` on every upload route, at `chunk/init` from the declared size, and on the real total while chunks arrive.
+- `POST /api/upload/chunk` rejects a `chunk_index` outside `0 <= index < total_chunks` with 400 `invalid_chunk`.
+
 ### Changed
 - BREAKING for API callers: `SOCIAL_MEDIA_UPLOADS_ENABLED=false` now also disables `POST /api/upload/url` and `/upload/urls` (403 `url_uploads_disabled`). Before, it only hid the UI.
+
+### Fixed
+- Uploads held the whole file in memory (several copies for chunked ones). Chunks are now written to disk as they arrive and joined on disk. Hashing, EXIF reads and the forward to Immich read the file in 1 MiB blocks off the event loop.
 
 ### Security
 - `POST /api/upload` and the chunk endpoints accepted files with no invite token and no login. Without a token they now need `PUBLIC_UPLOAD_PAGE_ENABLED=true` or a login session, otherwise 401 `unauthorized`.

@@ -138,6 +138,7 @@ All variables are read once at startup. Restart the container after changing any
 | `CHUNKED_UPLOADS_ENABLED` | `false` | When `false`, the chunk endpoints return 403 `chunked_uploads_disabled`. |
 | `CHUNK_SIZE_MB` | `95` | Chunk size in MB. Fractions are allowed, e.g. `0.9` for nginx's default 1 MB body limit. |
 | `CHUNK_DIR` | `/data/chunks` | Chunk staging directory. Abandoned chunk dirs are swept after 6 hours. |
+| `MAX_UPLOAD_SIZE_MB` | `0` | Largest accepted file in MB, `0` for no limit. Larger files get 413 `file_too_large` on every upload route, at `chunk/init` from the declared size, and while chunks arrive. |
 
 ### URL downloads
 
@@ -221,6 +222,7 @@ The test connection button tries Immich `/server/ping`, `/server/version`, then 
 - `CHUNK_SIZE_MB` sets the chunk size (default `95`, fractions allowed). The client uses chunked mode only for files larger than this.
 - Endpoints: `POST /api/upload/chunk/init`, `POST /api/upload/chunk`, `POST /api/upload/chunk/complete`.
 - Duplicate checks, album add, and per-item WebSocket progress behave the same as whole-file uploads.
+- Parts are written to disk as they arrive and joined on disk, so a file never sits in memory. Whole-file uploads are also hashed and forwarded from disk. If a part is missing, `chunk/complete` returns 400 `missing_part` and keeps the others so the client can resend it.
 - Chunk ids are validated against path traversal, and invite or share-key validity (including password unlock and one-time claims) is checked before any bytes hit disk. This check also runs on `POST /api/upload` and at `chunk/complete`.
 
 ---

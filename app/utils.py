@@ -2,6 +2,26 @@
 Shared utility functions for immich-drop
 """
 
+import hashlib
+import os
+from typing import BinaryIO
+
+_BLOCK = 1024 * 1024  # 1 MiB
+
+
+def file_size(file: BinaryIO) -> int:
+    """Return the size of a seekable binary file."""
+    return file.seek(0, os.SEEK_END)
+
+
+def sha1_hex(file: BinaryIO) -> str:
+    """Return the SHA-1 hex digest of a file, read in 1 MiB blocks."""
+    file.seek(0)
+    h = hashlib.sha1()
+    while block := file.read(_BLOCK):
+        h.update(block)
+    return h.hexdigest()
+
 
 def detect_file_type(data: bytes) -> tuple[str, str]:
     """

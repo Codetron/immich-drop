@@ -23,6 +23,7 @@ class Settings:
     log_level: str = "INFO"
     chunked_uploads_enabled: bool = False
     chunk_size_mb: float = 95
+    max_upload_size_mb: int = 0
     api_upload_require_auth: bool = False
     gallery_dl_sleep_request: str = "10-25"
     gallery_dl_sleep: str = "5-15"
@@ -40,6 +41,10 @@ class Settings:
     def normalized_base_url(self) -> str:
         """Return the base URL without a trailing slash for clean joining and display."""
         return self.immich_base_url.rstrip("/")
+
+    def too_large(self, size: int) -> bool:
+        """True when size exceeds MAX_UPLOAD_SIZE_MB (0 means no limit)."""
+        return 0 < self.max_upload_size_mb * 1024 * 1024 < size
 
 def load_settings() -> Settings:
     """Load settings from .env, applying defaults when absent."""
@@ -69,6 +74,10 @@ def load_settings() -> Settings:
         chunk_size_mb = 95
     if float(chunk_size_mb).is_integer():
         chunk_size_mb = int(chunk_size_mb)
+    try:
+        max_upload_size_mb = max(0, int(os.getenv("MAX_UPLOAD_SIZE_MB", "0")))
+    except ValueError:
+        max_upload_size_mb = 0
     api_upload_require_auth = as_bool(os.getenv("API_UPLOAD_REQUIRE_AUTH", "false"), False)
     gallery_dl_sleep_request = os.getenv("GALLERY_DL_SLEEP_REQUEST", "10-25")
     gallery_dl_sleep = os.getenv("GALLERY_DL_SLEEP", "5-15")
@@ -98,6 +107,7 @@ def load_settings() -> Settings:
         log_level=log_level,
         chunked_uploads_enabled=chunked_uploads_enabled,
         chunk_size_mb=chunk_size_mb,
+        max_upload_size_mb=max_upload_size_mb,
         api_upload_require_auth=api_upload_require_auth,
         gallery_dl_sleep_request=gallery_dl_sleep_request,
         gallery_dl_sleep=gallery_dl_sleep,
