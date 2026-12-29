@@ -113,7 +113,7 @@ All variables are read once at startup. Restart the container after changing any
 | `IMMICH_BASE_URL` | `http://127.0.0.1:2283/api` | Immich API URL. Must include `/api`. |
 | `IMMICH_API_KEY` | empty | Used for uploads, duplicate checks, and invites that have no user token. |
 | `IMMICH_ALBUM_NAME` | empty | Default album. Created automatically if missing. |
-| `PUBLIC_UPLOAD_PAGE_ENABLED` | `false` | When `false`, `/` redirects to `/login`. |
+| `PUBLIC_UPLOAD_PAGE_ENABLED` | `false` | When `false`, `/` redirects to `/login` and `/api/upload` and the chunk endpoints need a login session or an `invite_token` (401 `unauthorized` otherwise). |
 | `PUBLIC_BASE_URL` | empty | Used to build absolute invite links. |
 | `STATE_DB` | `/data/state.db` | SQLite file for the dedupe cache, invites, and cookies. |
 | `SESSION_SECRET` | random per start | Session signing key. If unset, every restart logs everyone out. Set it. |
@@ -221,7 +221,7 @@ The test connection button tries Immich `/server/ping`, `/server/version`, then 
 - `CHUNK_SIZE_MB` sets the chunk size (default `95`, fractions allowed). The client uses chunked mode only for files larger than this.
 - Endpoints: `POST /api/upload/chunk/init`, `POST /api/upload/chunk`, `POST /api/upload/chunk/complete`.
 - Duplicate checks, album add, and per-item WebSocket progress behave the same as whole-file uploads.
-- Chunk ids are validated against path traversal, and invite or share-key validity is checked before any bytes hit disk.
+- Chunk ids are validated against path traversal, and invite or share-key validity (including password unlock and one-time claims) is checked before any bytes hit disk. This check also runs on `POST /api/upload` and at `chunk/complete`.
 
 ---
 
@@ -319,7 +319,7 @@ Share a link from any app on your iPhone and upload it to Immich. The shortcut s
 
 - The menu and invite management are behind login. Logout clears the session.
 - Invite links are public by URL; share them only with intended recipients.
-- `/` is disabled unless `PUBLIC_UPLOAD_PAGE_ENABLED=true`.
+- `/` is disabled unless `PUBLIC_UPLOAD_PAGE_ENABLED=true`. Without a token, `POST /api/upload` and the chunk endpoints accept files only with that setting or a login session.
 - The server `IMMICH_API_KEY` never reaches the browser. A key used for API-key login is kept in that user's own signed session cookie, the same way the Immich access token is.
 - Set `SESSION_SECRET`. Run behind HTTPS with a reverse proxy.
 - The app has no CORS allowlist setting of its own. Restrict origins at the proxy and set `TRUSTED_PROXY` so client IPs are recorded correctly.

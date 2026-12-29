@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Security
+- `POST /api/upload` and the chunk endpoints accepted files with no invite token and no login. Without a token they now need `PUBLIC_UPLOAD_PAGE_ENABLED=true` or a login session, otherwise 401 `unauthorized`.
+- `POST /api/upload` and `chunk/complete` now validate the invite before hashing or storing anything. The check also rejects a password-protected invite that this session has not unlocked and a one-time invite claimed by another session.
+
 ## [1.11.0] - 2026-12-26
 
 ### Added

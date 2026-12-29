@@ -863,6 +863,9 @@ async def api_upload(
     fingerprint: Optional[str] = Form(None),
 ):
     """Receive a file, check duplicates, forward to Immich; stream progress via WS."""
+    denied = await authorize_upload(request, invite_token, session_id)
+    if denied:
+        return denied
     raw = await file.read()
     return await process_upload(
         request,
@@ -895,15 +898,25 @@ def _chunk_dir(session_id: str, item_id: str) -> str:
     return path
 
 
-async def precheck_upload_token(request: Request, invite_token: Optional[str]) -> Optional[JSONResponse]:
-    """Read-only check of a local invite or Immich share key; None means allowed."""
-    if not invite_token:
+async def authorize_upload(request: Request, invite_token: Optional[str], session_id: Optional[str]) -> Optional[JSONResponse]:
+    """Gate for /api/upload and the chunk routes; None means allowed.
+
+    Without a token only the public upload page or a logged-in session may upload.
+    """
+    if invite_token:
+        return await precheck_upload_token(request, invite_token, session_id)
+    if SETTINGS.public_upload_page_enabled or request.session.get("accessToken"):
         return None
+    return JSONResponse({"error": "unauthorized"}, status_code=401)
+
+
+async def precheck_upload_token(request: Request, invite_token: str, session_id: Optional[str]) -> Optional[JSONResponse]:
+    """Read-only check of a local invite or Immich share key; None means allowed."""
     try:
         conn = db.connect()
         cur = conn.cursor()
         cur.execute(
-            "SELECT expires_at, COALESCE(disabled,0), max_uses, COALESCE(used_count,0) FROM invites WHERE token = ?",
+            "SELECT expires_at, COALESCE(disabled,0), max_uses, COALESCE(used_count,0), password_hash, COALESCE(claimed,0), claimed_by_session FROM invites WHERE token = ?",
             (invite_token,),
         )
         row = cur.fetchone()
@@ -919,9 +932,11 @@ async def precheck_upload_token(request: Request, invite_token: Optional[str]) -
             _msg, error_key, http_status = error
             return JSONResponse({"error": error_key}, status_code=http_status)
         return None
-    expires_at, disabled, max_uses, used_count = row
+    expires_at, disabled, max_uses, used_count, password_hash, claimed, claimed_by_session = row
     if int(disabled or 0) == 1:
         return JSONResponse({"error": "invite_disabled"}, status_code=403)
+    if password_hash and not (request.session.get("inviteAuth") or {}).get(invite_token):
+        return JSONResponse({"error": "invite_password_required"}, status_code=403)
     if expires_at:
         with suppress(Exception):
             if datetime.utcnow() > datetime.fromisoformat(expires_at):
@@ -932,6 +947,8 @@ async def precheck_upload_token(request: Request, invite_token: Optional[str]) -
         max_uses_int = -1
     if max_uses_int >= 0 and int(used_count or 0) >= max_uses_int and max_uses_int != 1:
         return JSONResponse({"error": "invite_exhausted"}, status_code=403)
+    if max_uses_int == 1 and claimed and claimed_by_session and claimed_by_session != session_id:
+        return JSONResponse({"error": "invite_claimed"}, status_code=403)
     return None
 
 
@@ -1034,7 +1051,7 @@ api_router = create_api_routes(SETTINGS, authorize=authorize_extension_api)
 app.include_router(api_router)
 
 
-async def _guard_chunked_upload(request: Request, invite_token: Optional[str]) -> Optional[JSONResponse]:
+async def _guard_chunked_upload(request: Request, invite_token: Optional[str], session_id: Optional[str]) -> Optional[JSONResponse]:
     """Reject chunk writes before any bytes hit disk.
 
     Read-only: one-time invites are still claimed at completion. A token that
@@ -1044,7 +1061,7 @@ async def _guard_chunked_upload(request: Request, invite_token: Optional[str]) -
     """
     if not SETTINGS.chunked_uploads_enabled:
         return JSONResponse({"error": "chunked_uploads_disabled"}, status_code=403)
-    return await precheck_upload_token(request, invite_token)
+    return await authorize_upload(request, invite_token, session_id)
 
 
 def cleanup_stale_chunks() -> int:
@@ -1078,7 +1095,7 @@ async def api_upload_chunk_init(request: Request) -> JSONResponse:
     session_id = (data or {}).get("session_id")
     if not item_id or not session_id:
         return JSONResponse({"error": "missing_ids"}, status_code=400)
-    denied = await _guard_chunked_upload(request, (data or {}).get("invite_token"))
+    denied = await _guard_chunked_upload(request, (data or {}).get("invite_token"), session_id)
     if denied:
         return denied
     d = _chunk_dir(session_id, item_id)
@@ -1111,7 +1128,7 @@ async def api_upload_chunk(
     chunk: UploadFile = Form(...),
 ) -> JSONResponse:
     """Receive a single chunk; write to disk under chunk directory."""
-    denied = await _guard_chunked_upload(request, invite_token)
+    denied = await _guard_chunked_upload(request, invite_token, session_id)
     if denied:
         return denied
     d = _chunk_dir(session_id, item_id)
@@ -1157,6 +1174,9 @@ async def api_upload_chunk_complete(request: Request) -> JSONResponse:
     content_type = (data or {}).get("content_type") or "application/octet-stream"
     if not item_id or not session_id:
         return JSONResponse({"error": "missing_ids"}, status_code=400)
+    denied = await _guard_chunked_upload(request, invite_token, session_id)
+    if denied:
+        return denied
     d = _chunk_dir(session_id, item_id)
     meta_path = os.path.join(d, "meta.json")
     try:
