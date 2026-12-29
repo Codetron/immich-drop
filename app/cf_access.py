@@ -1,6 +1,6 @@
 """
-Cloudflare Access: verify the guest identity and keep the Access group's
-email list equal to the emails of the usable invites.
+Cloudflare Access: verify the guest identity and keep the include list of one
+reusable Access policy equal to the emails of the usable invites.
 """
 
 from __future__ import annotations
@@ -21,6 +21,8 @@ from app.config import Settings
 logger = logging.getLogger("immich_drop.cf_access")
 
 API = "https://api.cloudflare.com/client/v4"
+# Set by Cloudflare: a PUT with them is refused or ignored
+_READ_ONLY = {"id", "created_at", "updated_at", "account_id", "app_count", "reusable"}
 _EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
 _lock = asyncio.Lock()
 # Last list pushed by this process; None forces the next push
@@ -105,30 +107,27 @@ def _api_result(resp: httpx.Response) -> dict:
     return resp.json()["result"]
 
 
-async def sync_group(client: httpx.AsyncClient, s: Settings) -> bool:
-    """Make the group's list admins + usable invites (PUT replaces it all); False when it failed."""
+async def sync_policy(client: httpx.AsyncClient, s: Settings) -> bool:
+    """Make the policy's include list admins + usable invites (PUT replaces it all); False when it failed."""
     global _last
     # The set is read under the lock so concurrent changes never push a stale list
     async with _lock:
         admins = {e.strip().lower() for e in s.cf_access_admin_emails.split(",") if e.strip()}
-        url = f"{API}/accounts/{s.cf_account_id}/access/groups/{s.cf_access_group_id}"
+        url = f"{API}/accounts/{s.cf_account_id}/access/policies/{s.cf_access_policy_id}"
         headers = {"Authorization": f"Bearer {s.cf_api_token}"}
         try:
             emails = tuple(sorted(admins | usable_emails()))
             if emails == _last:
                 return True
-            group = _api_result(await client.get(url, headers=headers, timeout=10))
-            body = {
-                "name": group["name"],
-                "include": [{"email": {"email": e}} for e in emails],
-                "exclude": group.get("exclude", []),
-                "require": group.get("require", []),
-            }
+            policy = _api_result(await client.get(url, headers=headers, timeout=10))
+            # Everything else is sent back as read, so no setting of the policy is lost
+            body = {k: v for k, v in policy.items() if k not in _READ_ONLY and v is not None}
+            body["include"] = [{"email": {"email": e}} for e in emails]
             _api_result(await client.put(url, headers=headers, json=body, timeout=10))
         except Exception as e:
             # A failed PUT may still have applied: forget the last list so the retry pushes again
             _last = None
-            logger.error("Access group sync failed: %s", e if isinstance(e, CloudflareError) else type(e).__name__)
+            logger.error("Access policy sync failed: %s", e if isinstance(e, CloudflareError) else type(e).__name__)
             return False
         _last = emails
         return True

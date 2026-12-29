@@ -61,7 +61,7 @@ async def lifespan(app: FastAPI):
                 cleanup_expired()
             with suppress(Exception):
                 cleanup_stale_chunks()
-            # Drops expired and used-up invites from the group and retries a failed push
+            # Drops expired and used-up invites from the policy and retries a failed push
             with suppress(Exception):
                 await sync_access()
 
@@ -437,10 +437,10 @@ async def access_denied(request: Request, invite_token: str) -> Optional[JSONRes
     return None
 
 async def sync_access() -> Optional[bool]:
-    """Push the invite emails to the Access group; None when the feature is off."""
+    """Push the invite emails to the Access policy; None when the feature is off."""
     if not SETTINGS.access_invites_enabled:
         return None
-    return await cf_access.sync_group(app.state.httpx_client, SETTINGS)
+    return await cf_access.sync_policy(app.state.httpx_client, SETTINGS)
 
 async def synced_response(payload: dict) -> JSONResponse:
     """Respond after an invite change, adding accessSynced (false: the retry will fix Cloudflare)."""

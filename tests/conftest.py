@@ -149,16 +149,19 @@ def as_guest(client, email="guest@example.com", **claims):
 
 
 class FakeCloudflare:
-    """The Access group API: a stored group, the calls it got, and optional failures."""
+    """The Access policy API: a stored reusable policy, the calls it got, and optional failures."""
 
     def __init__(self):
         self.calls = []
         self.fail = None
-        self.group = {
-            "name": "Guests",
+        self.policy = {
+            "id": "pol", "name": "Guests", "decision": "allow", "session_duration": "12h",
+            "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
+            "account_id": "acct", "app_count": 1, "reusable": True,
+            "approval_required": None,
             "include": [{"email": {"email": "old@example.com"}}],
             "exclude": [{"email": {"email": "blocked@example.com"}}],
-            "require": [{"country": {"code": "IT"}}],
+            "require": [{"geo": {"country_code": "IT"}}],
         }
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -170,8 +173,8 @@ class FakeCloudflare:
         if self.fail == "success":
             return httpx.Response(200, json={"success": False, "errors": [{"code": 1}]})
         if request.method == "PUT":
-            self.group = json.loads(request.content)
-        return httpx.Response(200, json={"success": True, "result": self.group})
+            self.policy = json.loads(request.content)
+        return httpx.Response(200, json={"success": True, "result": self.policy})
 
     @property
     def puts(self):
@@ -179,16 +182,16 @@ class FakeCloudflare:
 
     @property
     def emails(self):
-        """The list the group holds now."""
-        return [i["email"]["email"] for i in self.group["include"]]
+        """The list the policy holds now."""
+        return [i["email"]["email"] for i in self.policy["include"]]
 
 
 @pytest.fixture
 def cf(make_client, immich, settings, monkeypatch):
-    """Access invites switched on, with the keys and the group API served locally."""
+    """Access invites switched on, with the keys and the policy API served locally."""
     vars(settings).update(
         cf_access_team_domain=TEAM, cf_access_aud=AUD, cf_account_id="acct",
-        cf_access_group_id="grp", cf_api_token="secret-token", cf_access_admin_emails="Admin@example.com",
+        cf_access_policy_id="pol", cf_api_token="secret-token", cf_access_admin_emails="Admin@example.com",
     )
     monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", lambda self: JWKS)
     monkeypatch.setattr(cf_access, "_last", None)

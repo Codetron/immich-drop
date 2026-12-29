@@ -172,7 +172,7 @@ def test_upload_event_records_the_verified_email(cf, make_client, add_invite):
 def test_feature_off_ignores_the_header_and_the_email_list(client, add_invite, route, monkeypatch):
     async def boom(*a):
         raise AssertionError("Cloudflare must not be called")
-    monkeypatch.setattr(cf_access, "sync_group", boom)
+    monkeypatch.setattr(cf_access, "sync_policy", boom)
     add_invite("tok", allow_url_uploads=1)
     client.headers["Cf-Access-Jwt-Assertion"] = "junk"
     r = route(client, "tok")
@@ -182,7 +182,7 @@ def test_feature_off_ignores_the_header_and_the_email_list(client, add_invite, r
 def test_feature_off_creates_without_emails(client, monkeypatch):
     async def boom(*a):
         raise AssertionError("Cloudflare must not be called")
-    monkeypatch.setattr(cf_access, "sync_group", boom)
+    monkeypatch.setattr(cf_access, "sync_policy", boom)
     login(client)
     assert not app_module.SETTINGS.access_invites_enabled
     assert client.get("/api/config").json()["access_invites_enabled"] is False
@@ -316,7 +316,7 @@ def test_email_stays_while_another_invite_has_it(admin, cf):
     assert EMAIL in cf.emails
 
 
-def test_exhausted_and_expired_invites_leave_the_group_on_the_next_sync(admin, cf, add_invite):
+def test_exhausted_and_expired_invites_leave_the_policy_on_the_next_sync(admin, cf, add_invite):
     add_invite("used", emails="used@example.com", max_uses=1, used_count=1)
     add_invite("full", emails="full@example.com", max_uses=1, used_count=0)
     add_invite("gone", emails="gone@example.com", expires_at="2000-01-01T00:00:00")

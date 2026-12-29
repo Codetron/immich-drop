@@ -98,7 +98,7 @@ def test_usable_emails(add_invite, cols, usable):
 
 
 def sync():
-    return asyncio.run(cf_access.sync_group(app_module.app.state.httpx_client, app_module.SETTINGS))
+    return asyncio.run(cf_access.sync_policy(app_module.app.state.httpx_client, app_module.SETTINGS))
 
 
 def test_push_sends_the_complete_list(cf, add_invite):
@@ -107,10 +107,14 @@ def test_push_sends_the_complete_list(cf, add_invite):
     add_invite("off", emails="gone@example.com", disabled=1)
     assert sync() is True
     include = [{"email": {"email": e}} for e in ("a@example.com", "admin@example.com", "b@example.com", "c@example.com")]
-    assert cf.puts == [{"name": "Guests", "include": include, "exclude": cf.group["exclude"], "require": cf.group["require"]}]
+    # Read-only fields and nulls are not sent; the other settings of the policy survive
+    assert cf.puts == [{
+        "name": "Guests", "decision": "allow", "session_duration": "12h", "include": include,
+        "exclude": [{"email": {"email": "blocked@example.com"}}], "require": [{"geo": {"country_code": "IT"}}],
+    }]
     assert [c.method for c in cf.calls] == ["GET", "PUT"]
     assert {c.headers["authorization"] for c in cf.calls} == {"Bearer secret-token"}
-    assert all("/accounts/acct/access/groups/grp" in str(c.url) for c in cf.calls)
+    assert all("/accounts/acct/access/policies/pol" in str(c.url) for c in cf.calls)
 
 
 def test_one_unreadable_invite_does_not_stop_the_others(add_invite):
@@ -191,7 +195,7 @@ def test_concurrent_changes_do_not_lose_an_email(cf, add_invite):
     async def create(token, delay):
         await asyncio.sleep(delay)
         add_invite(token, emails=f"{token}@example.com")
-        await cf_access.sync_group(app_module.app.state.httpx_client, app_module.SETTINGS)
+        await cf_access.sync_policy(app_module.app.state.httpx_client, app_module.SETTINGS)
 
     async def both():
         await asyncio.gather(create("a", 0), create("b", 0.02))
@@ -200,7 +204,7 @@ def test_concurrent_changes_do_not_lose_an_email(cf, add_invite):
     assert cf.emails == ["a@example.com", "admin@example.com", "b@example.com"]
 
 
-CF_VARS = ["CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD", "CF_ACCOUNT_ID", "CF_ACCESS_GROUP_ID", "CF_API_TOKEN", "CF_ACCESS_ADMIN_EMAILS"]
+CF_VARS = ["CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD", "CF_ACCOUNT_ID", "CF_ACCESS_POLICY_ID", "CF_API_TOKEN", "CF_ACCESS_ADMIN_EMAILS"]
 
 
 def test_settings_off_by_default(monkeypatch):

@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 
 CF_ACCESS_FIELDS = (
     "cf_access_team_domain", "cf_access_aud", "cf_account_id",
-    "cf_access_group_id", "cf_api_token", "cf_access_admin_emails",
+    "cf_access_policy_id", "cf_api_token", "cf_access_admin_emails",
 )
 
 
@@ -45,7 +45,7 @@ class Settings:
     cf_access_team_domain: str = ""
     cf_access_aud: str = ""
     cf_account_id: str = ""
-    cf_access_group_id: str = ""
+    cf_access_policy_id: str = ""
     cf_api_token: str = ""
     cf_access_admin_emails: str = ""
 
