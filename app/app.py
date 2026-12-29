@@ -1326,6 +1326,8 @@ async def logout_get(request: Request) -> RedirectResponse:
 @app.get("/api/albums")
 async def api_albums(request: Request) -> JSONResponse:
     """Return list of albums if authorized; logs on 401/403."""
+    if not request.session.get("accessToken"):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
     try:
         # Use shared httpx client from app state
         client = app.state.httpx_client
@@ -1342,6 +1344,8 @@ async def api_albums(request: Request) -> JSONResponse:
 
 @app.post("/api/albums")
 async def api_albums_create(request: Request) -> JSONResponse:
+    if not request.session.get("accessToken"):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
     try:
         body = await request.json()
     except Exception:

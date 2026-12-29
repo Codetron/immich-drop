@@ -352,7 +352,7 @@ Share a link from any app on your iPhone and upload it to Immich. The shortcut s
   - WebSocket `/ws` pushes per-item progress to the current browser session only.
 - Persistence: SQLite (`state.db`) holds the dedupe cache, invites, and platform cookies across restarts.
 
-Other routes: `/`, `/login`, `/menu` (redirects to `/login` without a session), `/invite/{token}`, `/logout`, `GET /api/config` (public page flag, chunk settings, version, social media flag, test connection flag), `POST /api/ping`, `POST /api/login`, `POST /api/logout`, `GET/POST /api/albums` (login), `POST /api/album/reset`.
+Other routes: `/`, `/login`, `/menu` (redirects to `/login` without a session), `/invite/{token}`, `/logout`, `GET /api/config` (public page flag, chunk settings, version, social media flag, test connection flag), `POST /api/ping`, `POST /api/login`, `POST /api/logout`, `GET/POST /api/albums` (login required, 401 `unauthorized` otherwise), `POST /api/album/reset`.
 
 ---
 

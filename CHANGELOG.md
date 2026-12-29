@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file.
 - Uploads held the whole file in memory (several copies for chunked ones). Chunks are now written to disk as they arrive and joined on disk. Hashing, EXIF reads and the forward to Immich read the file in 1 MiB blocks off the event loop.
 
 ### Security
+- `GET` and `POST /api/albums` worked without a login and acted with the server API key, so anyone could list albums or create new ones. They now need a login session, otherwise 401 `unauthorized`.
 - `POST /api/upload` and the chunk endpoints accepted files with no invite token and no login. Without a token they now need `PUBLIC_UPLOAD_PAGE_ENABLED=true` or a login session, otherwise 401 `unauthorized`.
 - `POST /api/upload` and `chunk/complete` now validate the invite before hashing or storing anything. The check also rejects a password-protected invite that this session has not unlocked and a one-time invite claimed by another session.
 
