@@ -12,14 +12,19 @@ os.environ.update(
     SESSION_SECRET="test-secret",
 )
 
+import asyncio
+import json
 import shutil
+import time
 
 import httpx
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from app import app as app_module
-from app import db
+from app import cf_access, db
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 1000
 
@@ -124,3 +129,73 @@ def asset_payload(request: httpx.Request) -> bytes:
     start = body.index(b'name="assetData"')
     start = body.index(b"\r\n\r\n", start) + 4
     return body[start:body.rindex(b"\r\n--" + boundary + b"--")]
+
+
+TEAM, AUD = "team.example.com", "aud-1"
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+JWKS = {"keys": [{**jwt.algorithms.RSAAlgorithm.to_jwk(KEY.public_key(), as_dict=True), "kid": "k1", "alg": "RS256", "use": "sig"}]}
+
+
+def access_token(email="guest@example.com", key=KEY, algorithm="RS256", **claims):
+    """A Cloudflare Access style token signed with the test key; claims override or (None) drop the defaults."""
+    now = int(time.time())
+    body = {"iss": f"https://{TEAM}", "aud": [AUD], "iat": now, "exp": now + 300, "email": email, **claims}
+    return jwt.encode({k: v for k, v in body.items() if v is not None}, key, algorithm=algorithm, headers={"kid": "k1"})
+
+
+def as_guest(client, email="guest@example.com", **claims):
+    """Send the Access header on every request of this client."""
+    client.headers["Cf-Access-Jwt-Assertion"] = access_token(email, **claims)
+
+
+class FakeCloudflare:
+    """The Access group API: a stored group, the calls it got, and optional failures."""
+
+    def __init__(self):
+        self.calls = []
+        self.fail = None
+        self.group = {
+            "name": "Guests",
+            "include": [{"email": {"email": "old@example.com"}}],
+            "exclude": [{"email": {"email": "blocked@example.com"}}],
+            "require": [{"country": {"code": "IT"}}],
+        }
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.calls.append(request)
+        if self.fail == "timeout":
+            raise httpx.ReadTimeout("timeout")
+        if self.fail == "http":
+            return httpx.Response(500, json={"success": False})
+        if self.fail == "success":
+            return httpx.Response(200, json={"success": False, "errors": [{"code": 1}]})
+        if request.method == "PUT":
+            self.group = json.loads(request.content)
+        return httpx.Response(200, json={"success": True, "result": self.group})
+
+    @property
+    def puts(self):
+        return [json.loads(r.content) for r in self.calls if r.method == "PUT"]
+
+    @property
+    def emails(self):
+        """The list the group holds now."""
+        return [i["email"]["email"] for i in self.group["include"]]
+
+
+@pytest.fixture
+def cf(make_client, immich, settings, monkeypatch):
+    """Access invites switched on, with the keys and the group API served locally."""
+    vars(settings).update(
+        cf_access_team_domain=TEAM, cf_access_aud=AUD, cf_account_id="acct",
+        cf_access_group_id="grp", cf_api_token="secret-token", cf_access_admin_emails="Admin@example.com",
+    )
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", lambda self: JWKS)
+    monkeypatch.setattr(cf_access, "_last", None)
+    monkeypatch.setattr(cf_access, "_lock", asyncio.Lock())
+    cf_access._jwks.cache_clear()
+    fake = FakeCloudflare()
+    app_module.app.state.httpx_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: (fake if r.url.host == "api.cloudflare.com" else immich)(r))
+    )
+    return fake

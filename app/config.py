@@ -10,6 +10,12 @@ import secrets
 from dotenv import load_dotenv
 
 
+CF_ACCESS_FIELDS = (
+    "cf_access_team_domain", "cf_access_aud", "cf_account_id",
+    "cf_access_group_id", "cf_api_token", "cf_access_admin_emails",
+)
+
+
 @dataclass
 class Settings:
     """App settings loaded from environment variables (.env)."""
@@ -36,11 +42,22 @@ class Settings:
     social_media_uploads: bool = True
     test_connection_enabled: bool = True
     test_connection_show_hostname: bool = True
+    cf_access_team_domain: str = ""
+    cf_access_aud: str = ""
+    cf_account_id: str = ""
+    cf_access_group_id: str = ""
+    cf_api_token: str = ""
+    cf_access_admin_emails: str = ""
 
     @property
     def normalized_base_url(self) -> str:
         """Return the base URL without a trailing slash for clean joining and display."""
         return self.immich_base_url.rstrip("/")
+
+    @property
+    def access_invites_enabled(self) -> bool:
+        """True when every Cloudflare Access variable is set (load_settings refuses a partial set)."""
+        return all(getattr(self, f) for f in CF_ACCESS_FIELDS)
 
     def too_large(self, size: int) -> bool:
         """True when size exceeds MAX_UPLOAD_SIZE_MB (0 means no limit)."""
@@ -96,6 +113,11 @@ def load_settings() -> Settings:
     social_media_uploads = as_bool(os.getenv("SOCIAL_MEDIA_UPLOADS_ENABLED", "true"), True)
     test_connection_enabled = as_bool(os.getenv("TEST_CONNECTION_ENABLED", "true"), True)
     test_connection_show_hostname = as_bool(os.getenv("TEST_CONNECTION_SHOW_HOSTNAME", "true"), True)
+    cf_access = {f: os.getenv(f.upper(), "").strip() for f in CF_ACCESS_FIELDS}
+    missing = [f.upper() for f, v in cf_access.items() if not v]
+    if 0 < len(missing) < len(cf_access):
+        # Never run half-protected: invites would be open to anyone who has the link
+        raise ValueError("Access invites need all of the CF_* variables; missing: " + ", ".join(missing))
     return Settings(
         immich_base_url=base,
         immich_api_key=api_key,
@@ -120,4 +142,5 @@ def load_settings() -> Settings:
         social_media_uploads=social_media_uploads,
         test_connection_enabled=test_connection_enabled,
         test_connection_show_hostname=test_connection_show_hostname,
+        **cf_access,
     )

@@ -68,6 +68,7 @@ def init_db() -> None:
             "ALTER TABLE invites ADD COLUMN name TEXT",
             "ALTER TABLE invites ADD COLUMN disabled INTEGER DEFAULT 0",
             "ALTER TABLE invites ADD COLUMN allow_url_uploads INTEGER DEFAULT 0",
+            "ALTER TABLE invites ADD COLUMN emails TEXT",
         ):
             try:
                 cur.execute(ddl)
@@ -100,6 +101,10 @@ def init_db() -> None:
             );
             """
         )
+        try:
+            cur.execute("ALTER TABLE upload_events ADD COLUMN access_email TEXT")
+        except sqlite3.OperationalError:
+            pass
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS app_settings (
