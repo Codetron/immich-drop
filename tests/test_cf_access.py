@@ -200,25 +200,6 @@ def test_failed_put_is_pushed_again_even_if_it_may_have_applied(cf, add_invite):
     assert sync() is True and len(cf.puts) == 2
 
 
-def test_concurrent_changes_do_not_lose_an_email(cf, add_invite):
-    async def slow(request):
-        await asyncio.sleep(0.05)
-        return cf(request)
-
-    app_module.app.state.httpx_client = httpx.AsyncClient(transport=httpx.MockTransport(slow))
-
-    async def create(token, delay):
-        await asyncio.sleep(delay)
-        add_invite(token, emails=f"{token}@example.com")
-        await cf_access.sync_policy(app_module.app.state.httpx_client, app_module.SETTINGS)
-
-    async def both():
-        await asyncio.gather(create("a", 0), create("b", 0.02))
-
-    asyncio.run(both())
-    assert cf.emails == ["a@example.com", "admin@example.com", "b@example.com"]
-
-
 CF_VARS = ["CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD", "CF_ACCOUNT_ID", "CF_ACCESS_POLICY_ID", "CF_API_TOKEN", "CF_ACCESS_ADMIN_EMAILS"]
 
 

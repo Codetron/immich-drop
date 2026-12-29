@@ -1630,7 +1630,10 @@ async def api_invites_list(request: Request) -> JSONResponse:
 
 @app.patch("/api/invite/{token}")
 async def api_invite_update(token: str, request: Request) -> JSONResponse:
-    """Update invite fields: name, disabled, maxUses, expiresAt/expiresDays, password, allowUrlUploads, resetUsage."""
+    """Update invite fields: name, disabled, maxUses, expiresAt/expiresDays, password, allowUrlUploads, senderName, emails, resetUsage.
+
+    Added addresses are kept only when Cloudflare accepts them (else 502 with `rejected`); the other fields are saved either way.
+    """
     if not request.session.get("accessToken"):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     try:

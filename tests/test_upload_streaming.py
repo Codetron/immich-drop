@@ -4,6 +4,8 @@ import os
 
 import pytest
 
+from app import app as app_module
+from app.utils import _BLOCK as BLOCK
 from conftest import JPEG, asset_payload, chunk_files, login
 
 SID, IID = "abcd1234", "1234abcd"
@@ -41,6 +43,47 @@ def user(client, immich):
     login(client)
     immich.requests.clear()
     return client
+
+
+class ReadSpy:
+    """A file that records how much each read asked for (-1 or None: everything at once)."""
+
+    def __init__(self, file, sizes):
+        self._file, self._sizes = file, sizes
+
+    def read(self, size=-1):
+        self._sizes.append(float("inf") if size is None or size < 0 else size)
+        return self._file.read(size)
+
+    def __getattr__(self, name):
+        return getattr(self._file, name)
+
+
+@pytest.fixture
+def reads(monkeypatch):
+    """The size of every read of the uploaded file on its way to Immich."""
+    sizes = []
+    real = app_module.process_upload
+
+    async def spying(request, file, **kwargs):
+        return await real(request, file=ReadSpy(file, sizes), **kwargs)
+
+    monkeypatch.setattr(app_module, "process_upload", spying)
+    return sizes
+
+
+def test_a_whole_upload_is_never_read_at_once(user, reads):
+    assert post_whole(user).status_code == 200
+    assert reads and max(reads) <= BLOCK
+
+
+def test_a_chunked_upload_is_never_read_at_once(user, reads):
+    parts = split(DATA, 3)
+    init(user, len(DATA))
+    for i, p in enumerate(parts):
+        post_part(user, i, len(parts), p)
+    assert complete(user).status_code == 200
+    assert reads and max(reads) <= BLOCK
 
 
 def test_whole_file_reaches_immich_intact(user, immich):

@@ -772,15 +772,25 @@ def test_patch_keeps_sent_when_the_emails_do_not_change(admin, cf, smtp):
     assert sent_list(listed(admin)) == ["a@example.com", "b@example.com"]
 
 
-def test_concurrent_sends_keep_every_update(add_invite):
+def test_concurrent_sends_keep_every_update(add_invite, monkeypatch):
     import threading
+    import time
     invite_row(add_invite)
-    addresses = ["a@example.com", "b@example.com"]
-    threads = [threading.Thread(target=invites.update_guests, args=("tok", None, [a])) for a in addresses * 5]
+    real = invites.guests
+
+    def slow(*args):
+        # Whoever has read the row waits here, so the other one is sure to arrive while it is still in
+        result = real(*args)
+        time.sleep(0.3)
+        return result
+
+    monkeypatch.setattr(invites, "guests", slow)
+    threads = [threading.Thread(target=invites.update_guests, args=("tok", None, [a])) for a in ("a@example.com", "b@example.com")]
     [t.start() for t in threads]
     [t.join() for t in threads]
+    monkeypatch.undo()
     conn = db.connect()
-    assert sent_list({"guests": invites.guests(*conn.execute("SELECT emails, email_info FROM invites").fetchone())}) == addresses
+    assert sent_list({"guests": invites.guests(*conn.execute("SELECT emails, email_info FROM invites").fetchone())}) == ["a@example.com", "b@example.com"]
     conn.close()
 
 
@@ -894,13 +904,14 @@ def test_resend_refuses_an_inactive_invite(admin, add_invite, cols):
 
 
 def test_logs_hold_no_address_link_or_credential(admin, cf, smtp, settings, caplog):
+    """Every log line of the app, not only the mailer's, while sends succeed, fail and the server is down."""
     vars(settings).update(smtp_username="robot", smtp_password="hunter2")
     smtp.refuse = {"b@example.com"}
     with caplog.at_level(logging.DEBUG):
         token = create(admin, sendEmail=True, password="s3cret-pass").json()["token"]
         smtp.connect_error = OSError("down to smtp.example.com")
         admin.post(f"/api/invite/{token}/email")
-    mine = "".join(r.getMessage() for r in caplog.records if r.name == "immich_drop.mailer")
+    mine = "".join(r.getMessage() + (r.exc_text or "") for r in caplog.records if r.name.startswith("immich_drop"))
     assert "Invite email" in mine and "OSError" in mine
     for secret in ("example.com", token, "hunter2", "robot", "s3cret-pass"):
         assert secret not in mine
